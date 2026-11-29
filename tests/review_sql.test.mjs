@@ -9,6 +9,7 @@ async function setup(t){
  for(const f of readdirSync('supabase/migrations').sort())await db.exec(readFileSync('supabase/migrations/'+f,'utf8').replace('create extension if not exists pgcrypto;',''));
  await db.exec(`insert into securities(security_id,symbol,market,name,asset_type,currency) values('11111111-1111-1111-1111-111111111111','sh600000','CN','测试股份','股票','CNY');
  insert into metric_definitions(metric_code,name,unit,definition) values('net_profit','归母净利润','CNY','测试'),('revenue','营业收入','CNY','测试') on conflict do nothing;`);
+ await rpc(db,'review_heartbeat',['online']);
  return db;
 }
 const sid='11111111-1111-1111-1111-111111111111';
@@ -57,6 +58,7 @@ test('failed attempts retry; stale attempts and leases cannot override current s
 test('expired worker leases get a new attempt and reject late results',async t=>{
  const db=await setup(t),doc=await document(db),a=await fact(db,doc);await rpc(db,'review_enqueue',['financial',a.id,'user']);
  const old=await rpc(db,'review_claim',['verification']);await db.exec("update review_jobs set lease_until=now()-interval '1 minute'");
+ assert.equal(await rpc(db,'review_claim',['verification']),null);await rpc(db,'review_enqueue',['financial',a.id,'user']);
  const current=await rpc(db,'review_claim',['verification']);assert.equal(current.attempt_seq,2);assert.notEqual(current.lease_token,old.lease_token);
  assert.equal((await rpc(db,'review_complete',[old.job_id,1,old.lease_token,{status:'failed',reason:'late'}])).stale,true);
  assert.equal((await rpc(db,'review_item',['financial',a.id])).verification_status,'candidate');
@@ -180,4 +182,102 @@ test('dividend stages link only through an explicit stable plan and invalidate a
  const [linked]=await rpc(db,'review_command',['metadata',{items:[correction]},'user']);assert.equal(linked.fields.plan_key,'final-2024');assert.equal(linked.version,2);
  assert.equal((await db.query('select count(*)::int n from dividend_events where is_current')).rows[0].n,1);
  assert((await rpc(db,'review_overview')).invalidations.some(x=>x.kind==='annual'));
+});
+
+async function dividend(db,doc,stage='implemented'){
+ const id=(await db.query(`insert into dividend_events(security_id,fiscal_year,report_period,event_stage,announcement_id,plan_key,cash_dividend_per_share,cash_dividend_total,ex_date,bonus_shares_per_share,transfer_shares_per_share,approval_basis,source_document_id,is_current)
+ values($1,2024,'2024-12-31',$2,gen_random_uuid()::text,'final-2024',1,100,$3,0,0,$4,$5,true) returning dividend_event_id`,[sid,stage,stage==='implemented'?'2025-06-01':null,stage==='approved'?'shareholder_resolution':null,doc])).rows[0].dividend_event_id;
+ return rpc(db,'review_item',['dividend',id]);
+}
+function dividendReference(item){return {wind_code:'600000.SH',report_period:item.report_period,unit:'CNY/share',currency:'CNY',period_type:'event',fiscal_year:item.fiscal_year,...item.fields,value:'1.2'};}
+test('dividend reference adoption rejects other plans and partial event splicing atomically',async t=>{
+ const db=await setup(t),doc=await document(db),a=await dividend(db,doc),ref=dividendReference(a);
+ const saveRef=async reference=>db.query('update dividend_events set review_data=$2 where dividend_event_id=$1',[a.id,JSON.stringify({reference})]);
+ const adopt=()=>rpc(db,'review_command',['confirm',{items:[edit(a,doc,{kind:'dividend',mode:'reference'})]},'user']);
+ const changes={plan_key:'another-plan',fiscal_year:2023,event_stage:'approved',ex_date:'2025-07-01',approval_basis:'shareholder_resolution',cash_dividend_total:'120',bonus_shares_per_share:'0.2',transfer_shares_per_share:'0.1'};
+ const before=(await db.query('select count(*)::int n from review_events')).rows[0].n;
+ for(const [field,value] of Object.entries(changes)){
+  for(const replacement of [value,null]){
+   // Null approval basis is valid for this implemented candidate; a different basis isn't.
+   if(field==='approval_basis' && replacement===null)continue;
+   await saveRef({...ref,[field]:replacement});
+   await assert.rejects(adopt(),/reference_plan_mismatch/,field);
+   assert.equal((await db.query('select count(*)::int n from dividend_events')).rows[0].n,1);
+   assert.equal((await db.query('select count(*)::int n from review_events')).rows[0].n,before);
+   assert.equal((await rpc(db,'review_item',['dividend',a.id])).verification_status,'candidate');
+  }
+ }
+ await saveRef(ref);const [saved]=await adopt();
+ assert.equal(saved.value,'1.2');assert.equal(saved.fields.cash_dividend_total,'100');
+ assert.equal(saved.fields.plan_key,a.fields.plan_key);assert.equal(saved.status,'manual');
+ assert.equal((await db.query('select is_current from dividend_events where dividend_event_id=$1',[a.id])).rows[0].is_current,false);
+});
+test('approved dividend reference adoption allows null ex date only with the same approval basis',async t=>{
+ const db=await setup(t),doc=await document(db),a=await dividend(db,doc,'approved'),ref=dividendReference(a);
+ await db.query('update dividend_events set review_data=$2 where dividend_event_id=$1',[a.id,JSON.stringify({reference:{...ref,approval_basis:null}})]);
+ const change=edit(a,doc,{kind:'dividend',mode:'reference'});
+ await assert.rejects(rpc(db,'review_command',['confirm',{items:[change]},'user']),/reference_plan_mismatch/);
+ await db.query('update dividend_events set review_data=$2 where dividend_event_id=$1',[a.id,JSON.stringify({reference:ref})]);
+ const [saved]=await rpc(db,'review_command',['confirm',{items:[change]},'user']);assert.equal(saved.fields.ex_date,null);assert.equal(saved.value,'1.2');
+});
+test('metadata repair stores explicit candidate revision with evidence and never copies reference revision',async t=>{
+ const db=await setup(t),doc=await document(db);
+ for(const kind of ['financial','dividend']){
+  let a=kind==='financial'?await fact(db,doc):await dividend(db,doc);
+  const fields={report_period:a.report_period,value:a.value,unit:a.unit,currency:'CNY',period_type:a.period_type,...(kind==='dividend'?a.fields:{})};
+  await assert.rejects(rpc(db,'review_command',['metadata',{items:[edit(a,doc,{kind,changes:{...fields,revision_basis:'unknown'}})]},'user']),/revision_basis_invalid/);
+  await db.query(`update ${kind==='financial'?'financial_facts':'dividend_events'} set review_data=$2 where ${kind==='financial'?'financial_fact_id':'dividend_event_id'}=$1`,[a.id,JSON.stringify({reference:{revision_basis:'latest_available'}})]);
+  const [unknown]=await rpc(db,'review_command',['metadata',{items:[edit(a,doc,{kind,changes:fields})]},'user']);
+  assert.equal(unknown.review_data.revision_basis,null);assert.equal(unknown.review_data.reference,undefined);
+  const [known]=await rpc(db,'review_command',['metadata',{items:[edit(unknown,doc,{kind,changes:{...fields,revision_basis:'original_report'}})]},'user']);
+  assert.equal(known.review_data.revision_basis,'original_report');assert.equal(known.review_data.evidence_id,doc);
+  assert.equal(known.review_data.original_input.revision_basis,'original_report');assert.equal(known.verification_status,'candidate');
+ }
+});
+
+test('offline enqueue creates no jobs and source observations never silently enqueue',async t=>{
+ const db=await setup(t),doc=await document(db,'eastmoney'),a=await fact(db,doc);
+ await rpc(db,'review_heartbeat',['offline']);
+ assert.equal((await rpc(db,'review_enqueue',['financial',a.id,'user'])).state,'skipped');
+ assert.equal((await rpc(db,'review_enqueue_all',['user'])).queued,0);
+ assert.equal((await db.query('select count(*)::int n from review_jobs')).rows[0].n,0);
+ await rpc(db,'review_heartbeat',['online']);
+ await rpc(db,'review_observe',['financial',sid,{source_document_id:doc,observation_hash:'explicit-only',fact:{report_period:'2024-12-31',metric_code:'revenue',value:'123',unit:'CNY',period_type:'annual'}}]);
+ assert.equal((await db.query('select count(*)::int n from review_jobs')).rows[0].n,0);
+});
+test('heartbeat expiry cancels only unclaimed jobs and permits manual handoff with late result fencing',async t=>{
+ const db=await setup(t),doc=await document(db),a=await fact(db,doc),b=await fact(db,doc,'revenue');
+ const first=await rpc(db,'review_enqueue',['financial',a.id,'user']);const lease=await rpc(db,'review_claim',['verification',first.job_id]);
+ const queued=await rpc(db,'review_enqueue',['financial',b.id,'user']);
+ await db.exec("update review_worker_presence set seen_at=now()-interval '91 seconds'");
+ assert.equal((await rpc(db,'review_worker_status')).state,'offline');
+ await rpc(db,'review_reap');
+ assert.equal((await db.query('select state from review_jobs where job_id=$1',[queued.job_id])).rows[0].state,'cancelled');
+ assert.equal((await db.query('select state from review_jobs where job_id=$1',[first.job_id])).rows[0].state,'running');
+ assert((await rpc(db,'review_history',['financial',b.id])).some(e=>e.event_type==='task_cancelled'));
+ const [saved]=await rpc(db,'review_command',['confirm',{items:[edit(b,doc)]},'user']);
+ const stale=await rpc(db,'review_complete',[queued.job_id,queued.attempt_seq,'22222222-2222-2222-2222-222222222222',{status:'auto',reference:{value:'999'},rule_version:'test'}]);assert.equal(stale.stale,true);
+ assert.equal((await rpc(db,'review_item',['financial',saved.id])).status,'manual');
+ // The in-flight result may still be accepted under its unexpired lease.
+ const done=await rpc(db,'review_complete',[first.job_id,lease.attempt_seq,lease.lease_token,{status:'diff',reason:'different',reference:{value:'99'},rule_version:'test'}]);assert.equal(done.status,'diff');
+});
+test('coming back online reaps old queued work before refreshing presence; retry must be explicit',async t=>{
+ const db=await setup(t),doc=await document(db),a=await fact(db,doc),job=await rpc(db,'review_enqueue',['financial',a.id,'user']);
+ await db.exec("update review_worker_presence set seen_at=now()-interval '2 minutes'");
+ await rpc(db,'review_heartbeat',['online']);
+ assert.equal((await db.query('select state from review_jobs where job_id=$1',[job.job_id])).rows[0].state,'cancelled');
+ assert.equal(await rpc(db,'review_claim',['verification']),null);
+ const next=await rpc(db,'review_enqueue',['financial',a.id,'user']);assert.equal(next.attempt_seq,2);
+ const lease=await rpc(db,'review_claim',['verification']);assert.equal(lease.attempt_seq,2);
+ assert.equal((await rpc(db,'review_complete',[job.job_id,1,'22222222-2222-2222-2222-222222222222',{status:'failed'}])).stale,true);
+});
+test('worker failure cancels queued checks without altering cloud publication jobs or snapshot input',async t=>{
+ const db=await setup(t),doc=await document(db),a=await fact(db,doc),job=await rpc(db,'review_enqueue',['financial',a.id,'user']);
+ const publication=await rpc(db,'review_command',['publish',{},'user']);
+ const before=(await db.query('select input_revision from dashboard_publication_state')).rows[0].input_revision;
+ await rpc(db,'review_heartbeat',['failed']);
+ assert.equal((await db.query('select state from review_jobs where job_id=$1',[job.job_id])).rows[0].state,'cancelled');
+ assert.equal((await db.query('select state from review_jobs where job_id=$1',[publication.job_id])).rows[0].state,'queued');
+ assert.equal((await db.query('select input_revision from dashboard_publication_state')).rows[0].input_revision,before);
+ await db.exec('set role authenticated');await assert.rejects(rpc(db,'review_heartbeat',['online']),/permission denied/);await db.exec('reset role');
 });

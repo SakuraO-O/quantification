@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 import hashlib
 import json
 import os
@@ -16,11 +16,12 @@ from pathlib import Path
 import re
 import subprocess
 import time
+import threading
 from typing import Any
 
 from .supabase_store import SupabaseStore, payload_hash
 
-RULE_VERSION = "quarterly-crosscheck-v1"
+RULE_VERSION = "quarterly-crosscheck-v3"
 UNITS = {"元": ("CNY", Decimal(1)), "万元": ("CNY", Decimal(10000)),
          "亿元": ("CNY", Decimal(100000000)), "百万元": ("CNY", Decimal(1000000)),
          "%": ("percent", Decimal(1)), "元/股": ("CNY/share", Decimal(1))}
@@ -28,6 +29,14 @@ LABELS = {"扣非归母净利润": "deducted_net_profit", "归母净利润": "ne
           "经营活动产生的现金流量净额": "operating_cashflow", "营业总收入": "revenue",
           "营业收入": "revenue", "加权平均净资产收益率": "roe", "资产负债率": "asset_liability_ratio"}
 QUARTERS = {"03-31": "第一季度", "06-30": "半年度", "09-30": "前三季度", "12-31": "年度"}
+DIVIDEND_FIELDS = {"value": "税前每股派息", "cash_dividend_total": "现金总额",
+                   "bonus_shares_per_share": "送股比例", "transfer_shares_per_share": "转增比例"}
+DIVIDEND_CASH_UNITS = {unit: spec for unit, spec in UNITS.items() if spec[0] == "CNY"}
+DIVIDEND_PER_SHARE_UNITS = {"元/股": ("CNY/share", Decimal(1)),
+                          "元/10股": ("CNY/share", Decimal("0.1"))}
+DIVIDEND_RATIO_UNITS = {"股/股": ("share/share", Decimal(1)),
+                        "股/10股": ("share/share", Decimal("0.1")),
+                        "%": ("share/share", Decimal("0.01"))}
 
 
 def decimal(value: Any) -> Decimal | None:
@@ -38,10 +47,47 @@ def decimal(value: Any) -> Decimal | None:
         return None
 
 
+def _normalize_dividend_field(field: str, value: Any, column: dict) -> dict:
+    """Each returned column supplies its own scale; zero needs metadata too."""
+    units = (DIVIDEND_PER_SHARE_UNITS if field == "value" else
+             DIVIDEND_CASH_UNITS if field == "cash_dividend_total" else DIVIDEND_RATIO_UNITS)
+    unit = units.get(column.get("unit"))
+    amount = decimal(value)
+    cash = field in ("value", "cash_dividend_total")
+    error = ("单位缺失或不支持" if not unit else
+             "币种缺失或不是CNY" if cash and column.get("currency") != "CNY" else
+             "缺少有限非负数值" if amount is None or amount < 0 else None)
+    normalized_value = None
+    if error is None:
+        with localcontext() as context:
+            context.prec = max(context.prec, len(amount.as_tuple().digits) + len(unit[1].as_tuple().digits))
+            normalized_value = str(amount * unit[1])
+    return {"raw_value": str(value) if isinstance(value, Decimal) else value,
+            "raw_unit": column.get("unit"), "raw_currency": column.get("currency"),
+            "value": normalized_value,
+            "unit": unit[0] if unit else None,
+            "currency": column.get("currency") if cash else None, "error": error}
+
+
 def compare_reference(item: dict, reference: dict | None) -> dict:
     def result(status, reason):
         return {"status": status, "reason": reason, "reference": reference, "rule_version": RULE_VERSION}
-    if not reference or decimal(reference.get("value")) is None:
+    if not reference:
+        return result("failed", "未取得同报告期的有效参考值；空值不是0")
+    if item["kind"] == "dividend":
+        for field, label in DIVIDEND_FIELDS.items():
+            metadata = (reference.get("field_metadata") or {}).get(field)
+            if not isinstance(metadata, dict):
+                return result("basis", f"分红{label}缺少独立单位及换算依据，请重新取数")
+            if decimal(metadata.get("raw_value")) is None:
+                return result("failed", f"分红{label}未取得有限参考值；空值不是0")
+            normalized = _normalize_dividend_field(field, metadata.get("raw_value"),
+                {"unit": metadata.get("raw_unit"), "currency": metadata.get("raw_currency")})
+            if normalized["error"]:
+                return result("basis", f"分红{label}{normalized['error']}")
+            if metadata != normalized or decimal(reference.get(field)) != decimal(normalized["value"]):
+                return result("basis", f"分红{label}与原始回执换算不一致，请重新取数")
+    if decimal(reference.get("value")) is None:
         return result("failed", "未取得同报告期的有效参考值；空值不是0")
     if not item.get("metadata_complete"):
         return result("basis", "候选来源口径不完整，请先补齐")
@@ -58,7 +104,9 @@ def compare_reference(item: dict, reference: dict | None) -> dict:
     if reference.get("revision_basis") not in ("latest_available", "original_report"):
         return result("basis", "参考回执未明确原报告/最新调整口径，需补充依据")
     candidate_revision = (item.get("review_data") or {}).get("revision_basis")
-    if candidate_revision and candidate_revision != reference["revision_basis"]:
+    if candidate_revision not in ("latest_available", "original_report"):
+        return result("basis", "候选未明确原报告/最新调整口径，请补齐来源依据")
+    if candidate_revision != reference["revision_basis"]:
         return result("basis", "候选与参考采用不同修订口径")
     if reference.get("known_conflict"):
         return result("diff", "参考存在已知更正或来源冲突，须查证")
@@ -160,7 +208,9 @@ class WindReference:
         path = self.cache / (key + ".json")
         if item["kind"] == "dividend":
             question = (f"查询{code}所属报告期{item['report_period']}的现金分红方案；包含报告年度、实施或批准阶段、"
-                        "税前人民币每股金额、分红总额、除息日、送转比例及明确修订口径；缺失字段请明确返回空值。")
+                        "税前人民币每股金额、分红总额、除息日、送转比例及明确修订口径；"
+                        "每股派息和现金总额分别返回每列原始单位及币种，送股和转增分别注明股/股、股/10股或%；"
+                        "缺失字段或无法确定的单位、币种请明确返回空值。")
             tool = "get_stock_events"
         else:
             question = (f"查询{code}在{item['report_period'][:4]}年{QUARTERS.get(item['report_period'][5:], '')}报告期的"
@@ -210,31 +260,66 @@ def parse_wind_dividend(receipt: dict, item: dict) -> dict | None:
             if values["ex_date"] != fields.get("ex_date"):
                 continue
             values.update(wind_code=cells.get("Wind代码"), period_type="event", source="Wind")
-            amount_col = next((c for c in table["columns"] if c["name"].endswith(suffixes["value"])), {})
-            # Unitless and pre-/after-tax ambiguous dividends are not matches.
-            values["unit"] = "CNY/share" if amount_col.get("unit") == "元/股" else None
-            values["currency"] = amount_col.get("currency")
+            values["field_metadata"] = {}
+            for field in DIVIDEND_FIELDS:
+                columns = [c for c in table["columns"] if c["name"].endswith(suffixes[field])]
+                column = columns[0] if len(columns) == 1 else {}
+                metadata = _normalize_dividend_field(field, values[field], column)
+                values["field_metadata"][field] = metadata
+                values[field] = metadata["value"]
+            values["unit"] = values["field_metadata"]["value"]["unit"]
+            values["currency"] = values["field_metadata"]["value"]["currency"]
             values["event_stage"] = {"已实施": "implemented", "实施完毕": "implemented", "已批准": "approved"}.get(values["event_stage"], values["event_stage"])
             try:
                 values["fiscal_year"] = int(values["fiscal_year"])
             except (ValueError, TypeError):
                 values["fiscal_year"] = None
-            for field in ("value", "cash_dividend_total", "bonus_shares_per_share", "transfer_shares_per_share"):
-                if isinstance(values[field], Decimal):
-                    values[field] = str(values[field])
             found.append(values)
     if len(found) > 1:
         raise ValueError("Wind分红方案不能唯一匹配")
     return found[0] if found else None
 
 
+class WorkerHeartbeat:
+    """Report liveness independently of serial Wind queries and idle polling.
+
+    Use a dedicated store/session: requests.Session is not shared with queries.
+    Failure to report is left to the server's 90-second expiry rule.
+    """
+    def __init__(self, store, *, interval=30):
+        self.store, self.interval = store, interval
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def _send(self, state):
+        self.store.rpc("review_heartbeat", {"p_state": state})
+
+    def _run(self):
+        while not self.stop.wait(self.interval):
+            try:
+                self._send("online")
+            except Exception:
+                pass  # A stale heartbeat never implies a successful query.
+
+    def __enter__(self):
+        self._send("online")
+        self.thread.start()
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        self.stop.set()
+        self.thread.join()
+        try:
+            self._send("failed" if exc_type else "offline")
+        except Exception:
+            pass  # Process termination will also expire the last heartbeat.
+
+
 def run_verification_worker(store, provider, *, limit=20) -> int:
-    store.rpc("review_event", {"p_type": "heartbeat", "p_key": "local-wind", "p_security": None,
-              "p_actor": "local-worker", "p_data": {"state": "online"}})
+    store.rpc("review_heartbeat", {"p_state": "online"})
     count = 0
     for _ in range(limit):
-        store.rpc("review_event", {"p_type": "heartbeat", "p_key": "local-wind", "p_security": None,
-                  "p_actor": "local-worker", "p_data": {"state": "online"}})
+        store.rpc("review_heartbeat", {"p_state": "online"})
         job = store.rpc("review_claim", {"p_kind": "verification"})
         if not job:
             break
@@ -274,7 +359,7 @@ def main():
     parser.add_argument("--wind-cli", type=Path, required=True)
     parser.add_argument("--cache", type=Path, default=Path.home() / ".cache/trend-verification")
     parser.add_argument("--watch", action="store_true")
-    parser.add_argument("--interval", type=int, default=300)
+    parser.add_argument("--interval", type=int, default=10)
     parser.add_argument("--limit", type=int, default=20)
     args = parser.parse_args()
     store = SupabaseStore.from_env()
@@ -286,21 +371,18 @@ def main():
         parser.error("Wind CLI路径不存在")
     provider = WindReference(args.wind_cli.resolve(), args.cache)
     provider.pause_on_failure = True
-    while True:
-        try:
-            print(f"已处理 {run_verification_worker(store, provider, limit=args.limit)} 项核实任务", flush=True)
-        except Exception:
-            if not args.watch:
-                raise
+    # The heartbeat has its own HTTP session and remains active during both
+    # long Wind calls and the watch interval. It stops on exit/failure.
+    with WorkerHeartbeat(SupabaseStore(store.settings)):
+        while True:
             try:
-                store.rpc("review_event", {"p_type": "heartbeat", "p_key": "local-wind", "p_security": None, "p_actor": "local-worker", "p_data": {"state": "failed", "reason": "执行失败，需检查后重启"}})
+                print(f"已处理 {run_verification_worker(store, provider, limit=args.limit)} 项核实任务", flush=True)
             except Exception:
-                pass
-            print("执行器已暂停；请检查本地授权、网络或任务回执后重新启动。未核实数据保持待处理。", flush=True)
-            raise
-        if not args.watch:
-            break
-        time.sleep(args.interval)
+                print("执行器已暂停；请检查本地授权、网络或任务回执后重新启动。未核实数据保持待处理。", flush=True)
+                raise
+            if not args.watch:
+                break
+            time.sleep(args.interval)
 
 
 if __name__ == "__main__":

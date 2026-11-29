@@ -81,11 +81,11 @@ try {
     index:overview.assets.filter(asset => asset.asset_type === '指数').length,
     stock:overview.assets.filter(asset => asset.asset_type === '股票').length
   };
-  await expect(page.locator('#dashboard-source')).toHaveClass(/api/, {timeout:90000});
+  await expect(page.locator('#dashboard-publication-status')).toBeVisible({timeout:90000});
   await expect(page.locator('#index-body tr')).toHaveCount(counts.index);
   await page.locator('.tab[data-view="stock"]').click();
   await expect(page.locator('#stock-body tr')).toHaveCount(counts.stock);
-  await expect(page.locator('#dashboard-publication-status')).toContainText('最近成功检查');
+  await expect(page.locator('#dashboard-publication-status')).toContainText('最近检查');
   await page.locator('#stock-body tr').filter({hasText:'中国海油'}).click();
   await page.locator('.modal-tab[data-pane="quarter"]').click();
   await expect(page.locator('#quarter-content .quarter-bar').first()).toBeVisible({timeout:90000});

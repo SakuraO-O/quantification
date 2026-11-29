@@ -20,7 +20,7 @@ from .valuation_sources import fetch_valuation_batch, valuation_source_name
 
 # v2.2 also clears percentiles when the current PE is missing. Rebuild all
 # historical signals on version changes, even when new market rows arrive.
-CALCULATION_VERSION = "trend-v2.2.0"
+CALCULATION_VERSION = "trend-v2.3.0"
 
 
 def _as_date(value: str | date | None) -> date | None:
