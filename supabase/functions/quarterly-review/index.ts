@@ -111,6 +111,7 @@ Deno.serve(async request => {
       }
       const detail = path.match(/^\/detail\/(financial|dividend)\/([a-f0-9-]+)$/);
       if (detail && uuid.test(detail[2])) {
+        const reaped=await admin.rpc('review_reap');if(reaped.error)throw new Error('review_status_failed');
         const result = await admin.rpc('review_item',{p_kind:detail[1],p_id:detail[2]});
         if (result.error) return json(request,{error:'review_version_changed'},409);
         const item = result.data;

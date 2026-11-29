@@ -5,13 +5,15 @@ const fixedAllocation = (first = 20) => ({
   rows: categories.map((category, index) => ({
     category,
     target_ratio: index === 0 ? first : index === 5 ? 5 - (first - 20) : index === 3 ? 25 : index === 4 ? 10 : 20,
-    actual_amount: 100000,
+    actual_amount: index === 3 ? 150000 : index === 4 ? 60000 : index === 5 ? 30000 : 120000,
     actual_ratio: index === 0 ? 20 : index === 3 ? 25 : index === 4 ? 10 : index === 5 ? 5 : 20,
     deviation: 0,
     deviation_state: '均衡',
+    target_amount: index === 3 ? 150000 : index === 4 ? 60000 : index === 5 ? 30000 : 120000,
     theoretical_adjustment_amount: 0
   })),
   summary: { text: `测试配置：海外目标 ${first}%`, total_amount: 600000 },
+  target_data_date:'2026-10-09', actual_data_date:'2026-10-10',
   data_date: '2026-10-10',
   updated_at: '2026-10-10T10:00:00Z'
 });
@@ -69,12 +71,18 @@ async function mockBackend(page, options = {}) {
       if (state.overviewStatus) return json(route, { error: 'dashboard_not_ready' }, state.overviewStatus);
       return json(route, {
         version: 'local-fixed-version-1', generated_at: '2026-10-10T10:00:00Z',
-        runtime: state.runtime || null, market_dates: state.marketDates || [],
+        runtime: state.runtime || null, market_dates: state.marketDates || [], publication: state.publication || {label:'数据正常',tone:'good',markets:[],details:[]},
         completeness: { asset_catalog_valid: true }, permissions: ['view_dashboard', 'view_fundamentals', 'edit_configuration'],
         review: state.reviewSummary,
         assets: state.incompleteCatalog ? assets.slice(0, 1) : (state.customAssets || assets),
         style_compass: state.styleCompass || [], allocation: state.allocation
       });
+    }
+    if (url.pathname === '/functions/v1/dashboard-api/data-status') {
+      if (state.statusHandler) return state.statusHandler(route);
+      if (state.statusGate) await state.statusGate;
+      if (state.statusFailure) return route.abort('failed');
+      return json(route,{version:'local-fixed-version-1',generated_at:'2026-10-10T10:00:00Z',runtime:state.runtime || null,publication:state.publication || {label:'数据正常',tone:'good',markets:[],details:[]}});
     }
     if (url.pathname.startsWith('/functions/v1/dashboard-api/asset/')) {
       if (state.holdDetails && url.searchParams.get("section") !== "fundamentals") await new Promise(resolve => state.detailGates.push(resolve));
@@ -97,8 +105,16 @@ async function mockBackend(page, options = {}) {
     if (url.pathname === '/functions/v1/portfolio-config') {
       const payload = JSON.parse(request.postData() || '{}');
       state.writes.push(payload);
+      if (state.saveGate) await state.saveGate;
+      if (state.saveNetworkError) return route.abort('failed');
       if (state.saveStatus) return json(route, { error: 'allocation_save_failed' }, state.saveStatus);
-      if (payload.allocation_type === 'target_ratio') state.allocation = fixedAllocation(payload.values[0].value);
+      if (payload.allocation_type === 'target_ratio') {
+        const actualDate=state.allocation?.actual_data_date;
+        state.allocation=fixedAllocation(payload.values[0].value);
+        state.allocation.target_data_date=payload.data_date;
+        state.allocation.actual_data_date=actualDate;
+      }
+      if (Object.hasOwn(state,'savedAllocation')) state.allocation=state.savedAllocation;
       return json(route, { allocation_type: payload.allocation_type, data_date: payload.data_date,
         version: state.writes.length, allocation: state.allocation });
     }
@@ -118,7 +134,7 @@ async function login(page) {
 }
 
 async function reviewBackend(page) {
-  const summary={pending_facts:3,pending_years:1,auto:1,manual:0,pending_publish:0,published_revision:0,revision:0,worker:null};
+  const summary={pending_facts:3,pending_years:1,auto:1,manual:0,pending_publish:0,published_revision:0,revision:0,worker:{state:'online',seen_at:new Date().toISOString()}};
   const source={source_document_id:'doc',document_url:'https://static.cninfo.com.cn/test.pdf',content_hash:'a'.repeat(64),source:'official-review',title:'2025年度报告',document_type:'annual_report',report_period:'2025-12-31',announcement_date:'2026-03-01'};
   let records=[0,1,2].map(i=>({id:`fact-${i}`,kind:'financial',security_id:'sid',symbol:'sh600900',name:'长江电力',report_period:'2025-12-31',metric_code:'net_profit',metric_name:i?'营业收入':'归母净利润',value:'100.123456',unit:'CNY',period_type:'annual',status:i===2?'failed':'diff',version:1,fact_hash:`hash-${i}`,source:'eastmoney',document_url:source.document_url,source_document_id:'doc',metadata_complete:true,verification_status:'candidate',fields:{},review_data:{ready:i<2,note:'已查阅年报',evidence_id:'doc',checked_at:'2026-11-23T02:14:00Z',reference:{value:'99.123456',source:'Wind',unit:'CNY',difference:'1',difference_ratio:'1.01'},reason:i===2?'本地授权失效':'数值存在差异'}}));
   records.push({...records[0],id:'auto',status:'auto',verification_status:'verified',review_data:{checked_at:'2026-11-23T02:14:00Z',reference:{value:'100.123456',source:'Wind',unit:'CNY'}}});
@@ -134,7 +150,7 @@ async function reviewBackend(page) {
       if(path==='/metadata'){const item=records.find(r=>r.id===body.items[0].id);Object.assign(item,body.items[0].changes);item.review_data={};item.status='pending';item.version++;}
       if(path==='/mark_ready'){for(const update of body.items){const item=records.find(r=>r.id===update.id);item.review_data={...item.review_data,ready:true,note:update.note,evidence_id:update.evidence_id};}}
       if(path==='/annual'){summary.pending_years=0;years[0].status='complete';summary.pending_publish++;}
-      if(path==='/enqueue')review.active=true;
+      if(path==='/enqueue'||path==='/enqueue-all'){if(summary.worker?.state!=='online')return json(route,path==='/enqueue-all'?{queued:0,skipped:true,reason:'worker_offline'}:{result:[{state:'skipped',reason:'worker_offline'}]});review.active=true;}
       return json(route,{result:[]});
     }
     if(path==='/summary')return json(route,summary);
@@ -142,7 +158,7 @@ async function reviewBackend(page) {
     if(path==='/records'){const tab=url.searchParams.get('tab');let items=records.filter(r=>tab==='pending'?r.verification_status!=='verified':tab==='auto'?r.status==='auto':r.status==='manual');const status=url.searchParams.get('status');if(status)items=items.filter(r=>r.status===status);return json(route,{items,total:items.length});}
     if(path==='/annual')return json(route,{items:years});
     if(path==='/sources')return json(route,{items:[source]});
-    if(path.startsWith('/detail/'))return json(route,{item:records.find(r=>r.id===path.split('/').pop()),sources:[source],jobs:review.active?[{state:'queued'}]:[],events:[{event_type:'verification',created_at:'2026-11-23T02:14:00Z',data:{reason:'校验发现差异',original:{value:'100.123456'}}}]});
+    if(path.startsWith('/detail/'))return json(route,{item:records.find(r=>r.id===path.split('/').pop()),sources:[source],jobs:review.active?[{state:'queued'}]:review.cancelled?[{state:'cancelled',error:'本地执行器离线'}]:[],events:[{event_type:'verification',created_at:'2026-11-23T02:14:00Z',data:{reason:'校验发现差异',original:{value:'100.123456'}}}]});
     return json(route,{items:[]});
   }});
   return {...state,review};
@@ -186,9 +202,11 @@ test('batch selection excludes unchecked records and transaction conflicts keep 
 
 test('metadata repair submits a new candidate with full source precision',async({page})=>{
   const {review}=await reviewBackend(page);await login(page);await page.locator('#review-entry').click();await page.locator('[data-detail-index="0"]').click();await page.locator('[data-action=metadata]').click();
+  await expect(page.locator('#review-metadata-form [name=revision_basis]')).toHaveValue('');
+  await page.locator('#review-metadata-form [name=revision_basis]').selectOption('original_report');
   await page.locator('#review-metadata-form [name=value]').fill('100.12345678901234');await page.locator('#review-metadata-form [name=note]').fill('修正原始来源转录');await page.locator('#review-metadata-form [name=reviewed]').check();
   await page.locator('#review-metadata-form [type=submit]').click();await expect(page.locator('#review-confirm')).toContainText('保存后仍需重新核实');await page.locator('[data-confirm=submit]').click();
-  await expect(page.locator('#review-detail')).not.toBeVisible();expect(review.writes[0].path).toBe('/metadata');expect(review.writes[0].body.items[0].changes.value).toBe('100.12345678901234');
+  await expect(page.locator('#review-detail')).not.toBeVisible();expect(review.writes[0].path).toBe('/metadata');expect(review.writes[0].body.items[0].changes.value).toBe('100.12345678901234');expect(review.writes[0].body.items[0].changes.revision_basis).toBe('original_report');
 });
 
 test('annual zero conclusion is explicit and waiting years do not allow completion',async({page})=>{
@@ -199,7 +217,7 @@ test('annual zero conclusion is explicit and waiting years do not allow completi
   await page.locator('#review-annual-form [type=submit]').click();await expect(page.locator('#review-confirm')).toContainText('全年无现金分红');await page.locator('[data-confirm=submit]').click();await expect(page.locator('#review-detail')).not.toBeVisible();expect(review.writes[0].body.zero_confirmed).toBe(true);
 });
 
-test('failed validation can retry while offline, and queued tasks block manual overwrites',async({page})=>{
+test('online validation can retry and queued tasks block manual overwrites',async({page})=>{
   const {review}=await reviewBackend(page);await login(page);await page.locator('#review-entry').click();await page.locator('[data-detail-index="2"]').click();await expect(page.locator('#review-detail')).toContainText('校验失败');await page.locator('[data-action=retry]').click();
   await expect(page.locator('[data-action=retry]')).toHaveText('已排队 / 校验中');await expect(page.locator('#review-adopt-form [type=submit]')).toBeDisabled();expect(review.writes[0].path).toBe('/enqueue');
 });
@@ -237,7 +255,7 @@ test('loads the exact preview bundle, logs in, reads a version, and logs out', a
   page.on('pageerror', error => errors.push(error.message));
   const state = await mockBackend(page);
   await login(page);
-  await expect(page.locator('#dashboard-source')).toContainText('local-fi');
+  await expect(page.locator('[data-publication-version]')).toContainText('local-fi');
   await expect(page.locator('#index-body tr')).toHaveCount(1);
   await expect(page.locator('#stock-body tr')).toHaveCount(1);
   for (const file of ['/', '/dashboard_config.js', '/dashboard_auth.js', '/dashboard_runtime.js']) {
@@ -257,7 +275,7 @@ test('filters assets and opens index and stock details with chart labels', async
     detailDividends: [{ report_period: '2025', event_stage: '中期', cash_dividend_per_share: 0.12345 }]
   });
   await login(page);
-  await expect(page.locator('#dashboard-source')).toHaveClass(/api/);
+  await expect(page.locator('#dashboard-publication-status')).toBeVisible();
   await page.locator('#index-search').fill('不存在');
   await expect(page.locator('#index-body tr')).toHaveCount(0);
   await page.locator('#index-search').fill('沪深300');
@@ -289,7 +307,7 @@ test('filters assets and opens index and stock details with chart labels', async
 test('closing index and stock details stays closed when their API responses arrive', async ({ page }) => {
   const state = await mockBackend(page, { holdDetails: true });
   await login(page);
-  await expect(page.locator('#dashboard-source')).toHaveClass(/api/);
+  await expect(page.locator('#dashboard-publication-status')).toBeVisible();
   for (const type of ['index', 'stock']) {
     if (type === 'stock') await page.locator('.tab[data-view="stock"]').click();
     await page.locator(`#${type}-body tr`).first().click();
@@ -321,7 +339,7 @@ test('shows cloud PE history when the current trading day has no PE', async ({ p
     ]
   });
   await login(page);
-  await expect(page.locator('#dashboard-source')).toHaveClass(/api/);
+  await expect(page.locator('#dashboard-publication-status')).toBeVisible();
   await page.locator('#index-body tr').click();
   await expect(page.locator('#detail-content')).toContainText('最近 PE 12.00（2026-10-08）');
   await expect(page.locator('#detail-content')).toContainText('PE 尚未更新至行情日');
@@ -364,7 +382,7 @@ test('shows network failure without switching to a published source', async ({ p
 test('saves test configuration, rereads it after refresh, and surfaces save failures', async ({ page }) => {
   const state = await mockBackend(page);
   await login(page);
-  await expect(page.locator('#dashboard-source')).toHaveClass(/api/);
+  await expect(page.locator('#dashboard-publication-status')).toBeVisible();
   await page.locator('[data-edit="target"]').click();
   await expect(page.locator('#edit-modal')).toBeVisible();
   await page.locator('[data-edit-index="0"]').fill('21');
@@ -375,12 +393,14 @@ test('saves test configuration, rereads it after refresh, and surfaces save fail
   expect(state.writes[0].allocation_type).toBe('target_ratio');
   expect(state.writes[0].values[0].value).toBe(21);
   await page.reload();
-  await expect(page.locator('#dashboard-source')).toHaveClass(/api/);
-  await expect(page.locator('#alloc-summary')).toContainText('海外目标 21%');
+  await expect(page.locator('#dashboard-publication-status')).toBeVisible();
+  await page.locator('[data-edit="target"]').click();
+  await expect(page.locator('[data-edit-index="0"]')).toHaveValue('21');
+  await page.locator('#edit-modal [data-close="edit-modal"]').last().click();
   state.saveStatus = 500;
   await page.locator('[data-edit="target"]').click();
   await page.locator('#save-edit').click();
-  await expect(page.locator('#edit-error')).toContainText('allocation_save_failed');
+  await expect(page.locator('#edit-error')).toContainText('保存失败');
   await expect(page.locator('#edit-modal')).toBeVisible();
   expect(state.unexpected).toEqual([]);
 });
@@ -393,8 +413,9 @@ test('keeps missing production allocation and style score visibly unavailable', 
       recommendation_reason: '比较组历史不足' }]
   });
   await login(page);
-  await expect(page.locator('#dashboard-source')).toHaveClass(/api/);
-  await expect(page.locator('#alloc-summary')).toContainText('配置数据不足');
+  await expect(page.locator('#dashboard-publication-status')).toBeVisible();
+  await expect(page.locator('#target-stack')).toContainText('未配置');
+  await expect(page.locator('[data-allocation-target-date]')).toHaveText('-');
   await expect(page.locator('#target-stack .stack-seg')).toHaveCount(0);
   await expect(page.locator('#compass-grid .score-value').first()).toHaveText('—');
   await expect(page.locator('#compass-grid .score-dot')).toHaveCount(0);
@@ -487,7 +508,7 @@ test('renders published quarterly figures, switches metrics, and shows source la
   await expect(page.locator('[data-quarter-metric="asset_liability_ratio"]')).toHaveClass(/active/);
   await page.locator('[data-close="detail-modal"]').click();
   await page.evaluate(() => window.dispatchEvent(new Event('trend-dashboard-authenticated')));
-  await expect(page.locator('#dashboard-source')).toHaveClass(/api/);
+  await expect(page.locator('#dashboard-publication-status')).toBeVisible();
   await page.locator('#stock-body tr').click();
   await page.locator('.modal-tab[data-pane="quarter"]').click();
   await expect(page.locator('#pane-quarter')).toContainText('2025报告年度');
@@ -519,20 +540,81 @@ test('renders API text as text instead of executable markup', async ({ page }) =
   expect(state.unexpected).toEqual([]);
 });
 
-test('shows publication time, independent check state and market cutoff dates', async ({page}) => {
-  await mockBackend(page, {
-    runtime: {state:'pending', checked_at:'2026-10-10T11:00:00Z', current_version_id:'local-fixed-version-1', calendars:[{market:'CN', is_trading_day:false}]},
-    marketDates: [{market:'CN', dates:['2026-10-09'], delayed:false}, {market:'US', dates:['2026-10-08','2026-10-09'], delayed:true}]
+test('data rules show real metadata only once and disclose all details together', async ({page}) => {
+  const state=await mockBackend(page, {
+    runtime:{checked_at:'2026-10-10T11:00:00Z'},
+    publication:{label:'行情延迟',tone:'warn',markets:[{label:'A股',date:'2026-10-09',flags:['休市','数据延迟']}],details:[{kind:'行情延迟',text:'沪深300行情延迟，实际日期2026-10-08，原因：来源未更新。'}]}
   });
   await login(page);
-  const status = page.locator('#dashboard-publication-status');
-  await expect(status).toContainText('本页发布于');
-  await expect(status).toContainText('最近成功检查');
-  await expect(status).toContainText('已入库待发布');
-  await expect(status).toContainText('A股行情截至 2026-10-09 · 休市');
-  await expect(status).toContainText('美股行情截至 2026-10-08～2026-10-09 · 源数据延迟');
-  await page.locator('#dashboard-logout').click();
-  await expect(status).not.toBeVisible();
+  const host=page.locator('#dashboard-publication-status'), details=page.locator('#publication-details');
+  await expect(page.locator('.topmeta')).not.toContainText('发布于');
+  await expect(page.locator('.topmeta')).not.toContainText('local-fixed');
+  await expect(host.locator('[data-publication-time]')).toHaveText('2026-10-10 18:00:00');
+  await expect(host.locator('[data-publication-checked]')).toHaveText('2026-10-10 19:00:00');
+  await expect(details).toBeHidden();
+  await host.getByRole('button',{name:'展开明细'}).click();
+  await expect(details).toBeVisible();await expect(details).toContainText('来源未更新');
+  await expect(details).toContainText('统计规则说明');await expect(details.locator('.market-flag')).toHaveCount(2);
+  expect(await details.locator('.market-delay').evaluate(e=>getComputedStyle(e).backgroundColor)).toBe('rgb(255, 242, 217)');
+  await host.getByRole('button',{name:'收起明细'}).click();await expect(details).toBeHidden();
+  await expect(host).not.toContainText('2项资产');expect(state.writes).toEqual([]);
+});
+
+test('status polling preserves disclosure and known metadata on failure then recovers', async({page})=>{
+  await page.clock.install();
+  const state=await mockBackend(page,{runtime:{checked_at:'2026-10-10T11:00:00Z'},publication:{label:'行情延迟',tone:'warn',markets:[{label:'A股',date:'2026-10-09',flags:['数据延迟']}],details:[]}});
+  await login(page);await page.getByRole('button',{name:'展开明细'}).click();
+  state.statusFailure=true;await page.clock.runFor(61000);
+  const host=page.locator('#dashboard-publication-status');
+  await expect(host.locator('.publication-status')).toHaveText('运行状态未知');
+  await expect(page.locator('#publication-details')).toBeVisible();
+  await expect(host.locator('[data-publication-checked]')).toHaveText('2026-10-10 19:00:00');
+  await expect(host).toContainText('2026-10-09');
+  state.statusFailure=false;state.publication={label:'数据正常',tone:'good',markets:[{label:'A股',date:'2026-10-10',flags:[]}],details:[]};
+  await page.clock.runFor(60000);await expect(host.locator('.publication-status')).toHaveText('数据正常');
+  await expect(page.locator('#publication-details')).toBeVisible();
+  await page.locator('#dashboard-logout').click();await expect(host).toBeHidden();
+});
+
+test('late status response cannot replace a signed-out view',async({page})=>{
+  await page.clock.install();let release;const gate=new Promise(resolve=>release=resolve);
+  const state=await mockBackend(page,{statusGate:gate});await login(page);
+  await expect(page.locator('#dashboard-publication-status')).toBeVisible();
+  await page.clock.runFor(61000);
+  await expect.poll(()=>state.requests.filter(r=>r.includes('/data-status')).length).toBe(1);
+  await page.locator('#dashboard-logout').click();release();
+  await expect(page.locator('#dashboard-publication-status')).toBeHidden();
+  await expect(page.locator('#auth-gate')).toBeVisible();
+});
+
+test('older status poll cannot overwrite a newer successful response',async({page})=>{
+  await page.clock.install();let release;const gate=new Promise(resolve=>release=resolve);let polls=0;
+  await mockBackend(page,{statusHandler:async route=>{
+    const old=++polls===1;if(old)await gate;
+    return json(route,{version:'local-fixed-version-1',generated_at:'2026-10-10T10:00:00Z',publication:{label:old?'发布失败':'数据正常',tone:old?'error':'good',markets:[],details:[]}});
+  }});
+  await login(page);await expect(page.locator('#dashboard-publication-status')).toBeVisible();await page.clock.runFor(61000);await expect.poll(()=>polls).toBe(1);
+  await page.clock.runFor(60000);await expect.poll(()=>polls).toBe(2);
+  await expect(page.locator('.publication-status')).toHaveText('数据正常');
+  const response=page.waitForResponse(r=>r.url().includes('/data-status'));release();await response;await page.clock.runFor(20);
+  await expect(page.locator('.publication-status')).toHaveText('数据正常');
+});
+
+test('empty records and long exception text remain safe and readable on a narrow screen',async({page})=>{
+  const unsafe='<img src=x onerror=window.__statusInjected=true>';
+  await mockBackend(page,{publication:{label:'运行状态未知',tone:'muted',markets:[{label:'A股',date:null,flags:[]}],details:[{kind:'运行状态未知',text:unsafe+'；'+('来源暂时不可用。'.repeat(12))}]}});
+  await login(page);
+  const host=page.locator('#dashboard-publication-status');
+  await expect(host.locator('[data-publication-checked]')).toHaveText('暂无记录');
+  await page.getByRole('button',{name:'展开明细'}).click();
+  await expect(host.locator('.publication-exceptions img')).toHaveCount(0);
+  expect(await page.evaluate(()=>window.__statusInjected || false)).toBe(false);
+  await expect(host.locator('.market-date time')).toHaveText('—');
+  await page.screenshot({path:'/tmp/trend-data-rules-desktop.png'});
+  await page.setViewportSize({width:390,height:844});
+  expect(await host.evaluate(e=>e.scrollWidth<=e.clientWidth+1)).toBe(true);
+  await expect(host.getByRole('button',{name:'收起明细'})).toBeVisible();
+  await page.screenshot({path:'/tmp/trend-data-rules-narrow.png'});
 });
 
 test('redraws chart after changing its time range without JavaScript errors', async ({page}) => {
@@ -548,4 +630,110 @@ test('redraws chart after changing its time range without JavaScript errors', as
   await page.locator('#price-chart').hover();
   await expect(page.locator('#dashboard-chart-tooltip')).toContainText(/13[0-2]\.00/);
   expect(errors).toEqual([]);
+});
+
+
+test('offline checks do not queue and manual confirmation remains available',async({page})=>{
+ const {review}=await reviewBackend(page);review.summary.worker={state:'offline',seen_at:'2026-11-24T01:30:00Z'};
+ await login(page);await page.locator('#review-entry').click();await expect(page.locator('#review-worker')).toContainText('本地执行器离线');
+ await page.locator('[data-review=recheck-all]').click();await expect(page.locator('#review-message')).toContainText('本次未创建任务');expect(review.active).toBeFalsy();
+ await page.locator('[data-detail-index="2"]').click();await page.locator('[data-action=retry]').click();await expect(page.locator('#review-detail-error')).toContainText('本次未创建任务');await expect(page.locator('#review-adopt-form [type=submit]')).toBeEnabled();
+});
+test('cancelled queued tasks unlock an open form without losing user input',async({page})=>{
+ await page.clock.install();const {review}=await reviewBackend(page);review.active=true;
+ await login(page);await page.locator('#review-entry').click();await page.locator('[data-detail-index="0"]').click();
+ await page.locator('#review-adopt-form [name=note]').fill('正在核对公告第32页');await expect(page.locator('#review-adopt-form [type=submit]')).toBeDisabled();
+ review.active=false;review.cancelled=true;review.summary.worker={state:'offline',seen_at:'2026-11-24T01:30:00Z'};
+ await page.clock.fastForward(16000);await expect(page.locator('#review-adopt-form [type=submit]')).toBeEnabled();await expect(page.locator('#review-task-state')).toContainText('已撤销');await expect(page.locator('#review-adopt-form [name=note]')).toHaveValue('正在核对公告第32页');
+});
+test('connection read failure is unknown and does not cancel an active task',async({page})=>{
+ await page.clock.install();const {review}=await reviewBackend(page);review.active=true;
+ await login(page);await page.locator('#review-entry').click();review.readError=true;await page.clock.fastForward(16000);
+ await expect(page.locator('#review-worker')).toContainText('执行器状态未知');expect(review.active).toBe(true);expect(review.writes).toEqual([]);
+});
+
+test('allocation has one heading, footer actions, independent dates and all numeric sorts',async({page})=>{
+ const packet=fixedAllocation();
+ packet.rows.forEach((row,index)=>{row.deviation=[-8,6.5,4.5,-2,0.5,-1.5][index];row.theoretical_adjustment_amount=[80000,-65000,-45000,20000,-5000,15000][index];row.actual_amount=[170000,265000,245000,180000,55000,85000][index];});
+ const state=await mockBackend(page,{allocation:packet});await login(page);
+ const section=page.locator('#allocation-section');
+ await expect(section.locator('h2')).toHaveText('资产配置');await expect(section.locator('h3')).toHaveCount(0);
+ await expect(section).not.toContainText('先看组合结构');
+ await expect(page.locator('[data-allocation-target-date]')).toHaveText('2026-10-09');await expect(page.locator('[data-allocation-actual-date]')).toHaveText('2026-10-10');
+ await expect(section.locator('.allocation-actions #toggle-allocation')).toBeVisible();await expect(section.locator('.allocation-actions [data-edit]')).toHaveCount(2);
+ await page.locator('#toggle-allocation').click();await expect(page.locator('#allocation-table-wrap th')).toHaveCount(8);
+ await expect(page.locator('#allocation-body td:first-child')).toHaveText(categories);
+ for(const [key,col] of [['target',1],['actual',2],['deviation',3],['adjust',5],['amount',7]]){
+  for(const direction of ['desc','asc']){
+   await page.locator(`[data-allocation-sort="${key}"]`).click();
+   const values=await page.locator('#allocation-body tr').evaluateAll((rows,col)=>rows.map(row=>Number(row.children[col].textContent.replace(/[^0-9.\-]/g,''))),col);
+   expect(values).toEqual([...values].sort((a,b)=>direction==='desc'?b-a:a-b));
+  }
+ }
+ expect(state.unexpected).toEqual([]);
+});
+
+test('allocation validation prevents requests and failed retry preserves both values and dates',async({page})=>{
+ const state=await mockBackend(page,{saveStatus:500});await login(page);await page.locator('[data-edit="target"]').click();
+ const first=page.locator('[data-edit-index="0"]');
+ await first.fill('');await page.locator('#save-edit').click();await expect(first).toHaveAttribute('aria-invalid','true');await expect(page.locator('#edit-error')).toContainText('请完整填写');
+ for(const value of ['-1','101','20.01']){await first.fill(value);await page.locator('#save-edit').click();await expect(page.locator('#edit-error')).toContainText('最多1位小数');}
+ await first.fill('21');await page.locator('#save-edit').click();await expect(page.locator('#edit-error')).toContainText('当前合计为101.0%');expect(state.writes).toHaveLength(0);
+ await page.locator('[data-edit-index="5"]').fill('4');await page.locator('#save-edit').click();await expect(page.locator('#edit-error')).toContainText('保存失败');await expect(first).toHaveValue('21');await expect(page.locator('[data-allocation-target-date]')).toHaveText('2026-10-09');
+ state.saveStatus=0;await page.locator('#save-edit').click();await expect(page.locator('#edit-modal')).not.toBeVisible();
+ await expect(page.locator('#allocation-toast')).toHaveText('目标比例保存成功。');await expect(page.locator('.allocation #allocation-toast')).toHaveCount(0);
+ expect(await page.locator('#allocation-toast').evaluate(el=>getComputedStyle(el).position)).toBe('fixed');
+ await expect(page.locator('#allocation-toast')).not.toBeVisible({timeout:4500});
+ await page.locator('[data-edit="target"]').click();await expect(first).toHaveValue('21');await first.fill('25');await page.locator('#edit-modal [data-close="edit-modal"]').last().click();
+ await page.locator('[data-edit="target"]').click();await expect(first).toHaveValue('21');expect(state.writes).toHaveLength(2);
+});
+
+test('partial allocation shows only available data and never prefills the other side from mock',async({page})=>{
+ const partial=fixedAllocation();partial.actual_data_date=null;partial.rows=partial.rows.map(row=>({...row,actual_amount:null,actual_ratio:null,deviation:null,deviation_state:null,theoretical_adjustment_amount:null,target_amount:null}));
+ const state=await mockBackend(page,{allocation:partial});await login(page);await expect(page.locator('#target-stack .stack-seg')).toHaveCount(6);await expect(page.locator('#actual-stack')).toHaveText('未配置');await expect(page.locator('[data-allocation-actual-date]')).toHaveText('-');
+ await page.locator('[data-edit="actual"]').click();await expect(page.locator('[data-edit-index="0"]')).toHaveValue('');
+ for(let i=0;i<6;i++)await page.locator(`[data-edit-index="${i}"]`).fill('0');
+ await page.locator('#save-edit').click();await expect(page.locator('#edit-error')).toContainText('至少一个类别');
+ await page.locator('[data-edit-index="0"]').fill('1.001');await page.locator('#save-edit').click();await expect(page.locator('#edit-error')).toContainText('最多2位小数');expect(state.writes).toHaveLength(0);
+ await page.locator('#edit-modal [data-close="edit-modal"]').last().click();
+ const actual=fixedAllocation();actual.target_data_date=null;actual.rows=actual.rows.map(row=>({...row,target_ratio:null,deviation:null,deviation_state:null,theoretical_adjustment_amount:null,target_amount:null}));state.allocation=actual;
+ await page.reload();await expect(page.locator('#actual-stack .stack-seg')).toHaveCount(6);await expect(page.locator('#target-stack')).toHaveText('未配置');await page.locator('[data-edit="target"]').click();await expect(page.locator('[data-edit-index="0"]')).toHaveValue('');
+});
+
+test('allocation displays owner supplied precision and state without recomputing conclusions',async({page})=>{
+ const packet=fixedAllocation();packet.rows[0]={...packet.rows[0],deviation:2.04,deviation_state:'关注',target_amount:123456.789,theoretical_adjustment_amount:23456.789,actual_amount:100000.12};
+ await mockBackend(page,{allocation:packet});await login(page);await page.locator('#toggle-allocation').click();
+ const cells=page.locator('#allocation-body tr').first().locator('td');
+ await expect(cells.nth(3)).toHaveText('+2.0pp');await expect(cells.nth(4)).toHaveText('关注');await expect(cells.nth(5)).toHaveText('+23,456.79');await expect(cells.nth(6)).toHaveText('123,456.79');await expect(cells.nth(7)).toHaveText('100,000.12');
+ await page.setViewportSize({width:390,height:844});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});
+
+test('actual amount save uses one request and preserves the other configuration during a slow save',async({page})=>{
+ let release;const gate=new Promise(resolve=>release=resolve);
+ const saved=fixedAllocation();saved.actual_data_date='2026-11-29';saved.rows[0].actual_amount=100000.13;
+ const state=await mockBackend(page,{saveGate:gate,savedAllocation:saved});await login(page);await page.locator('[data-edit="actual"]').click();
+ await page.locator('[data-edit-index="0"]').fill('100000.13');await page.locator('#edit-date').fill('2026-11-29');await page.locator('#save-edit').click();
+ try {
+  await expect(page.locator('#save-edit')).toBeDisabled();await expect(page.locator('#edit-modal [data-close="edit-modal"]').last()).toBeDisabled();
+  await page.keyboard.press('Escape');await expect(page.locator('#edit-modal')).toBeVisible();expect(state.writes).toHaveLength(1);
+ } finally {release();}
+ await expect(page.locator('#edit-modal')).not.toBeVisible();await expect(page.locator('#allocation-toast')).toHaveText('实际金额保存成功。');
+ expect(state.writes[0].allocation_type).toBe('actual_amount');expect(state.writes[0].values[0].value).toBe(100000.13);
+ await expect(page.locator('[data-allocation-target-date]')).toHaveText('2026-10-09');await expect(page.locator('[data-allocation-actual-date]')).toHaveText('2026-11-29');
+ await page.locator('[data-edit="actual"]').click();await expect(page.locator('[data-edit-index="0"]')).toHaveValue('100000.13');
+});
+
+test('lost save response keeps input and asks for verification without claiming an uncommitted write',async({page})=>{
+ const state=await mockBackend(page,{saveNetworkError:true});await login(page);await page.locator('[data-edit="actual"]').click();await page.locator('[data-edit-index="0"]').fill('100000.13');await page.locator('#save-edit').click();
+ await expect(page.locator('#edit-error')).toContainText('未收到保存结果，请刷新核对');await expect(page.locator('[data-edit-index="0"]')).toHaveValue('100000.13');await expect(page.locator('#edit-modal')).toBeVisible();expect(state.writes).toHaveLength(1);
+});
+
+test('index trend gaps render dashes without hiding advice or inventing valuation',async({page})=>{
+ const customAssets=assets.map(asset=>asset.asset_type==='指数'?{...asset,pe:null,pe_percentile:null,valuation_status:'估值数据缺失',investment_advice:'仅持有',overall_status:'数据不足',short_trend:'数据不足',mid_trend:'数据不足',long_trend:'数据不足'}:asset);
+ const state=await mockBackend(page,{customAssets});await login(page);
+ const cells=page.locator('#index-body tr').first().locator('td');
+ for(const index of [6,8,9,10,11])await expect(cells.nth(index)).toHaveText('-');
+ await expect(cells.nth(7)).toHaveText('仅持有');
+ await page.locator('#index-value .filter-trigger').click();await page.locator('#index-value input[value="数据不足"]').check();await expect(page.locator('#index-body tr')).toHaveCount(1);
+ expect(state.unexpected).toEqual([]);
 });

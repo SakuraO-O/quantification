@@ -290,7 +290,7 @@ class DashboardPublisher:
             # Kept for consumers that already read the V2 field name.
             "missing_asset_signals": asset_issues,
             "asset_catalog_valid": catalog_valid,
-            "allocation_configured": allocation is not None,
+            "allocation_configured": bool(allocation) and allocation.get("status", "ready") == "ready",
             "data_status": "degraded" if asset_issues else "current",
         }
         # A temporary source failure never blocks the other assets or their history.

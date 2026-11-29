@@ -4,6 +4,7 @@
 
 import { authorizedClients, corsHeaders } from "../_shared/supabase.ts";
 import {safeSummary, applyReviewInvalidations} from "../_shared/review.ts";
+import {actualDate, publicationStatus} from "./publication.ts";
 
 function json(request: Request, body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { ...corsHeaders(request), "Content-Type": "application/json" } });
@@ -21,15 +22,23 @@ Deno.serve(async (request) => {
   const { admin } = authorized;
   const permissions = new Set(["view_dashboard", "view_fundamentals", "edit_configuration"]);
   const canViewFundamentals = true;
-  const {data: runtime, error: runtimeError} = await admin.rpc("dashboard_runtime_status");
-  if (runtimeError) return json(request, {error:"dashboard_runtime_query_failed"}, 500);
-  let versionQuery = admin
-    .from("dashboard_versions")
-    .select("dashboard_version_id,generated_at,latest_market_date,completeness,payload")
-    .eq("is_complete", true)
-    .order("generated_at", { ascending: false }).limit(1);
+  const {data: runtimeData, error: runtimeError} = await admin.rpc("dashboard_runtime_status");
+  const runtime = runtimeError ? null : runtimeData;
   const requestedVersion = url.searchParams.get("version");
-  if (requestedVersion || runtime?.current_version_id) versionQuery = versionQuery.eq("dashboard_version_id", requestedVersion || runtime.current_version_id);
+  let currentVersion = runtime?.current_version_id;
+  if (!requestedVersion && !currentVersion) {
+    // Reused content can make the current version older than the newest row.
+    // Recover the latest SUCCESSFUL check rather than guessing by generated_at.
+    const check = await admin.from("dashboard_publication_checks")
+      .select("dashboard_version_id").eq("status","succeeded")
+      .order("finished_at",{ascending:false}).limit(1).maybeSingle();
+    if (check.error) return json(request,{error:"dashboard_query_failed"},500);
+    currentVersion = check.data?.dashboard_version_id;
+    if (!currentVersion) return json(request,{error:"dashboard_not_ready"},503);
+  }
+  const versionQuery = admin.from("dashboard_versions")
+    .select("dashboard_version_id,generated_at,latest_market_date,completeness,payload")
+    .eq("is_complete",true).eq("dashboard_version_id",requestedVersion || currentVersion).limit(1);
   const { data: version, error } = await versionQuery.maybeSingle();
   if (error) return json(request, { error: "dashboard_query_failed" }, 500);
   if (!version) return json(request, { error: "dashboard_not_ready" }, 503);
@@ -42,9 +51,10 @@ Deno.serve(async (request) => {
   const assets = applyReviewInvalidations(Array.isArray(payload.assets) ? payload.assets as Array<Record<string, unknown>> : [], review);
   const marketDates = ["CN", "HK", "US"].filter(market => assets.some(asset => asset.market === market)).map(market => ({
     market,
-    dates: [...new Set(assets.filter(asset => asset.market === market).map(asset => asset.last_valid_trade_date || asset.trade_date).filter(Boolean))].sort(),
+    dates: [...new Set(assets.filter(asset => asset.market === market).map(asset => actualDate(asset)).filter(Boolean))].sort(),
     delayed: assets.some(asset => asset.market === market && asset.data_status === "delayed"),
   }));
+  const publication = publicationStatus(version, assets, runtime);
   const withoutQuarterly = (item: Record<string, unknown>) => {
     const { quarterly: _quarterly, ...summary } = item;
     return summary;
@@ -54,12 +64,12 @@ Deno.serve(async (request) => {
     // Do not derive these values from a dashboard-version snapshot in Edge.
     const { data: allocation, error: allocationError } = await admin.rpc("compute_portfolio_allocation");
     if (allocationError) return json(request, { error: "allocation_query_failed" }, 500);
-    return json(request, { version: version.dashboard_version_id, generated_at: version.generated_at, latest_market_date: version.latest_market_date, completeness: version.completeness, permissions: [...permissions], ...payload, review, runtime, market_dates: marketDates, assets: assets.map(withoutQuarterly), allocation });
+    return json(request, { version: version.dashboard_version_id, generated_at: version.generated_at, latest_market_date: version.latest_market_date, completeness: version.completeness, permissions: [...permissions], ...payload, review, runtime, publication, market_dates: marketDates, assets: assets.map(withoutQuarterly), allocation });
   }
   if (path === "/indexes") return json(request, { version: version.dashboard_version_id, assets: assets.filter((asset) => asset.asset_type === "指数").map(withoutQuarterly) });
   if (path === "/stocks") return json(request, { version: version.dashboard_version_id, assets: assets.filter((asset) => asset.asset_type === "股票").map(withoutQuarterly) });
   if (path === "/style-compass") return json(request, { version: version.dashboard_version_id, results: payload.style_compass ?? [] });
-  if (path === "/data-status") return json(request, { version: version.dashboard_version_id, generated_at: version.generated_at, runtime, review, market_dates: marketDates, completeness: version.completeness });
+  if (path === "/data-status") return json(request, { version: version.dashboard_version_id, generated_at: version.generated_at, runtime, review, publication, market_dates: marketDates, completeness: version.completeness });
   if (path.startsWith("/asset/")) {
     const symbol = decodeURIComponent(path.slice("/asset/".length));
     const asset = assets.find((item) => item.symbol === symbol);

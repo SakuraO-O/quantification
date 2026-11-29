@@ -34,15 +34,16 @@
   // not browser-side allocation or style rules.
   const MOCK_ALLOCATION = {
     rows: [
-      {category:"海外", target_ratio:20, actual_amount:180000, actual_ratio:18, deviation:-2, deviation_state:"均衡", theoretical_adjustment_amount:20000},
-      {category:"红利", target_ratio:20, actual_amount:265000, actual_ratio:26.5, deviation:6.5, deviation_state:"明显超配", theoretical_adjustment_amount:-65000},
-      {category:"成长", target_ratio:20, actual_amount:245000, actual_ratio:24.5, deviation:4.5, deviation_state:"关注", theoretical_adjustment_amount:-45000},
-      {category:"债券", target_ratio:25, actual_amount:170000, actual_ratio:17, deviation:-8, deviation_state:"明显低配", theoretical_adjustment_amount:80000},
-      {category:"大宗商品", target_ratio:10, actual_amount:85000, actual_ratio:8.5, deviation:-1.5, deviation_state:"均衡", theoretical_adjustment_amount:15000},
-      {category:"现金", target_ratio:5, actual_amount:55000, actual_ratio:5.5, deviation:0.5, deviation_state:"均衡", theoretical_adjustment_amount:-5000}
+      {category:"海外", target_amount:200000, target_ratio:20, actual_amount:180000, actual_ratio:18, deviation:-2, deviation_state:"均衡", theoretical_adjustment_amount:20000},
+      {category:"红利", target_amount:200000, target_ratio:20, actual_amount:265000, actual_ratio:26.5, deviation:6.5, deviation_state:"明显超配", theoretical_adjustment_amount:-65000},
+      {category:"成长", target_amount:200000, target_ratio:20, actual_amount:245000, actual_ratio:24.5, deviation:4.5, deviation_state:"关注", theoretical_adjustment_amount:-45000},
+      {category:"债券", target_amount:250000, target_ratio:25, actual_amount:170000, actual_ratio:17, deviation:-8, deviation_state:"明显低配", theoretical_adjustment_amount:80000},
+      {category:"大宗商品", target_amount:100000, target_ratio:10, actual_amount:85000, actual_ratio:8.5, deviation:-1.5, deviation_state:"均衡", theoretical_adjustment_amount:15000},
+      {category:"现金", target_amount:50000, target_ratio:5, actual_amount:55000, actual_ratio:5.5, deviation:0.5, deviation_state:"均衡", theoretical_adjustment_amount:-5000}
     ],
     summary: {text:"红利实际占比26.5%，较目标高6.5个百分点；债券低配8.0个百分点，是当前最需要补足的类别。", total_amount:1000000},
     updated_at:null,
+    target_data_date:"2026-07-09", actual_data_date:"2026-07-10",
     data_date:"2026-07-10"
   };
   const MOCK_COMPASS = [
@@ -79,6 +80,8 @@
     }
   };
   const safeBadge = value => `<span class="badge ${tone(value)}">${escapeHtml(value)}</span>`;
+  const safeTrendBadge = value => ["数据不足","数据预热","估值数据缺失",null,""].includes(value)
+    ? `<span class="muted" title="${escapeHtml(value || "数据不足")}">-</span>` : safeBadge(value);
   const safeStatusCard = (label, value) => `<div class="pillar-card"><small>${escapeHtml(label)}</small>${safeBadge(value)}</div>`;
   const templateAlias = template => ({
     utility_concession: "utility",
@@ -94,17 +97,16 @@
     insurance: "保险与综合金融"
   })[template] || "行业经营";
 
-  function setSourceStatus(source, message, generatedAt) {
+  let publicationPacket = null;
+  let publicationGeneration = 0;
+  let publicationRequest = 0;
+
+  function setSourceStatus(source, message) {
     runtimeState.source = source;
     const publication = document.querySelector("#dashboard-publication-status");
     if (publication) publication.hidden = source !== "api";
     const meta = document.querySelector(".topmeta");
     if (!meta) return;
-    const parsedDate = generatedAt ? new Date(generatedAt) : null;
-    const date = parsedDate && !Number.isNaN(parsedDate.getTime())
-      ? parsedDate.toLocaleString("zh-CN", {hour12:false,timeZone:"Asia/Shanghai"}) : source === "mock" ? "2026-07-10" : "—";
-    const label = document.createElement("b");
-    label.textContent = `发布于 ${date}（北京时间）`;
     const badge = document.createElement("span");
     badge.id = "dashboard-source";
     badge.className = "source-pill " + (source === "api" ? "api" : source === "error" ? "error" : "mock");
@@ -112,7 +114,8 @@
     badge.title = source === "api"
       ? "数据来自已鉴权的 Supabase Edge API"
       : "未配置 API 或认证信息时使用内嵌 Mock，便于本地预览";
-    const parts = [label, document.createElement("br"), badge];
+    const parts = source === "api" ? [] : [badge];
+    if (source !== "api") publicationPacket = null;
     if (source === "api") {
       const logout = document.createElement("button");
       logout.className = "source-pill source-pill-button";
@@ -122,7 +125,7 @@
       parts.push(logout);
     }
     const reviewEntry = document.querySelector("#review-entry");
-    if (reviewEntry) parts.push(reviewEntry);
+    if (reviewEntry) parts.unshift(reviewEntry);
     meta.replaceChildren(...parts);
   }
 
@@ -198,30 +201,7 @@
     indices.splice(0, indices.length, ...apiIndices);
     stocks.splice(0, stocks.length, ...apiStocks);
 
-    const allocation = hasCompleteAllocation(payload.allocation) ? payload.allocation : null;
-    const rows = allocation ? allocation.rows : [];
-    if (allocation) {
-      const colors = new Map(categories.map(item => [item.name, item.color]));
-      categories.splice(0, categories.length, ...rows.map(row => ({
-        name: row.category,
-        color: colors.get(row.category),
-        target: numberOr(row.target_ratio),
-        actual: numberOr(row.actual_amount),
-        actualRatio: numberOr(row.actual_ratio),
-        deviation: numberOr(row.deviation),
-        deviationState: row.deviation_state,
-        adjustment: numberOr(row.theoretical_adjustment_amount)
-      })));
-    }
-
-    runtimeState.allocation = allocation;
-    const allocationUpdated = allocation && allocation.updated_at;
-    const allocationDataDate = allocation && allocation.data_date;
-    const allocationNode = document.querySelector("#allocation-updated-at");
-    if (allocationNode) {
-      const updated = allocationUpdated ? new Date(allocationUpdated).toLocaleString("zh-CN", {hour12:false}) : "—";
-      allocationNode.textContent = `配置更新于 ${updated}${allocationDataDate ? ` · 数据日期 ${allocationDataDate}` : ""}`;
-    }
+    setAllocation(payload.allocation);
 
     const compass = Array.isArray(payload.style_compass) ? payload.style_compass : [];
     const publishedPairs = compass.map(item => ({
@@ -264,35 +244,74 @@
     runtimeState.reviewRevision = payload.review?.revision ?? null;
     runtimeState.version = payload.version || null;
     runtimeState.completeness = payload.completeness || {};
+    publicationGeneration += 1;
     renderPublicationStatus(payload);
   }
 
-  function renderPublicationStatus(payload) {
+  function publicationTime(value, missing = "—") {
+    const date = value ? new Date(value) : null;
+    if (!date || !Number.isFinite(+date)) return missing;
+    const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", {
+      timeZone:"Asia/Shanghai",year:"numeric",month:"2-digit",day:"2-digit",
+      hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"
+    }).formatToParts(date).map(part => [part.type,part.value]));
+    return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`;
+  }
+
+  function renderPublicationStatus(payload, unavailable = false) {
+    if (payload.version !== runtimeState.version) return;
+    const sameVersion = publicationPacket?.version === payload.version;
+    const checkedAt = payload.runtime?.checked_at || (sameVersion ? publicationPacket.runtime?.checked_at : null);
+    publicationPacket = {...payload, runtime:{...payload.runtime,checked_at:checkedAt}};
     let host = document.querySelector("#dashboard-publication-status");
     if (!host) {
-      host = document.createElement("div");
+      host = document.createElement("section");
       host.id = "dashboard-publication-status";
-      host.className = "data-note";
-      host.setAttribute("aria-live", "polite");
+      host.className = "publication-strip";
+      host.setAttribute("aria-label", "数据规则说明");
+      host.innerHTML = `<div class="publication-mainline">
+        <span class="publication-status" role="status"></span>
+        <span class="publication-timestamp">发布时间 <time data-publication-time></time></span>
+        <span class="publication-timestamp">最近检查 <time data-publication-checked></time></span>
+        <span class="publication-version">数据版本 <code data-publication-version></code></span>
+        <button class="publication-text-button" type="button" aria-expanded="false" aria-controls="publication-details">展开明细<span aria-hidden="true">⌄</span></button>
+      </div>
+      <div id="publication-details" hidden><div class="publication-marketline"></div>
+        <section class="publication-exceptions"><h3>异常明细说明</h3><dl></dl></section>
+        <section class="publication-help"><h3>统计规则说明</h3><dl>
+          <dt>发布时间</dt><dd>当前展示的数据版本生成时间。</dd>
+          <dt>最近检查</dt><dd>后台最近一次成功完成检查的时间。</dd>
+          <dt>行情截止日</dt><dd>当前版本实际采用的各市场交易日期，按当地交易日显示。</dd>
+          <dt>数据版本</dt><dd>用于识别当前展示的数据，便于核对更新记录。</dd>
+        </dl></section>
+      </div>`;
+      const button = host.querySelector("button");
+      button.addEventListener("click", () => {
+        const details = host.querySelector("#publication-details");
+        details.hidden = !details.hidden;
+        button.setAttribute("aria-expanded",String(!details.hidden));
+        button.innerHTML = details.hidden ? '展开明细<span aria-hidden="true">⌄</span>' : '收起明细<span aria-hidden="true">⌃</span>';
+      });
       document.querySelector("main")?.prepend(host);
     }
-    const time = value => value ? new Date(value).toLocaleString("zh-CN", {
-      timeZone:"Asia/Shanghai", year:"numeric", month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit", hour12:false
-    }) : "暂无记录";
-    const runtime = payload.runtime || {};
-    const labels = {current:"正常", pending:"已入库待发布", publishing:"正在发布", failed:"发布失败"};
-    const lines = [`本页发布于 ${time(payload.generated_at)}（北京时间）`, `最近成功检查 ${time(runtime.checked_at)}`];
-    const newer = runtime.current_version_id && runtime.current_version_id !== runtimeState.version;
-    if (newer) lines.push("有新版本，请刷新页面");
-    else if (runtime.state && runtime.state !== "current") lines.push(labels[runtime.state] || runtime.state);
-    for (const item of payload.market_dates || []) {
-      const calendar = (runtime.calendars || []).find(row => row.market === item.market);
-      const dates = item.dates || [];
-      const range = dates.length > 1 ? `${dates[0]}～${dates.at(-1)}` : dates[0] || "—";
-      const status = item.delayed ? " · 源数据延迟" : calendar?.is_trading_day === false ? " · 休市" : "";
-      lines.push(`${({CN:"A股",HK:"港股",US:"美股"})[item.market] || item.market}行情截至 ${range}${status}`);
-    }
-    host.textContent = lines.join("　｜　");
+    const view = payload.publication || {label:"运行状态未知",tone:"muted",markets:[],details:[]};
+    const status = host.querySelector(".publication-status");
+    status.textContent = unavailable ? "运行状态未知" : view.label;
+    status.dataset.tone = unavailable ? "muted" : view.tone;
+    host.querySelector("[data-publication-time]").textContent = publicationTime(payload.generated_at);
+    host.querySelector("[data-publication-checked]").textContent = publicationTime(checkedAt,"暂无记录");
+    const code = host.querySelector("[data-publication-version]");
+    code.textContent = String(payload.version || "—").slice(0,8);
+    code.title = payload.version || "—";
+    const markets = host.querySelector(".publication-marketline");
+    markets.innerHTML = `<span class="market-heading">行情截止日</span>` + (view.markets || []).map(item =>
+      `<span class="market-date">${escapeHtml(item.label)} <time>${escapeHtml(item.date || "—")}</time><span class="market-flags">${(item.flags || []).map(flag => `<span class="market-flag ${flag === "数据延迟" ? "market-delay" : ""}">${escapeHtml(flag)}</span>`).join("")}</span></span>`
+    ).join("") + '<span class="market-heading">各市场当地交易日</span>';
+    const details = [...(view.details || [])];
+    if (unavailable || !payload.publication) details.unshift({kind:"运行状态未知",text:"运行状态接口暂时不可用，保留当前已发布版本、已知行情日期及成功检查记录。"});
+    const exceptions = host.querySelector(".publication-exceptions");
+    exceptions.hidden = details.length === 0;
+    exceptions.querySelector("dl").innerHTML = details.map(item => `<dt>${escapeHtml(item.kind)}</dt><dd>${item.occurred_at ? escapeHtml(publicationTime(item.occurred_at)) + " " : ""}${escapeHtml(item.text)}</dd>`).join("");
   }
 
   function renderAll() {
@@ -305,62 +324,154 @@
 
   const CATEGORY_ORDER = ["海外", "红利", "成长", "债券", "大宗商品", "现金"];
   const categoryRank = new Map(CATEGORY_ORDER.map((name, index) => [name, index]));
-  const hasCompleteAllocation = allocation => {
+  const isAllocationPacket = (allocation) => {
     const rows = allocation?.rows;
-    if (!Array.isArray(rows) || rows.length !== CATEGORY_ORDER.length || !allocation.summary?.text) return false;
-    if (new Set(rows.map(row => row.category)).size !== CATEGORY_ORDER.length) return false;
-    return rows.every(row => CATEGORY_ORDER.includes(row.category)
-      && ["target_ratio", "actual_amount", "actual_ratio", "deviation", "theoretical_adjustment_amount"]
-        .every(field => numberOr(row[field]) !== null)
-      && typeof row.deviation_state === "string" && row.deviation_state.length > 0);
+    return Array.isArray(rows) && rows.length === CATEGORY_ORDER.length &&
+      new Set(rows.map((row) => row?.category)).size === CATEGORY_ORDER.length &&
+      rows.every((row) =>
+        CATEGORY_ORDER.includes(row?.category) &&
+        [
+          "target_ratio",
+          "actual_amount",
+          "actual_ratio",
+          "deviation",
+          "theoretical_adjustment_amount",
+        ]
+          .every((key) =>
+            Object.hasOwn(row, key) &&
+            (row[key] === null || numberOr(row[key]) !== null)
+          )
+      );
   };
   let allocationSort = { key: "category", direction: "asc" };
-
-  window.renderAllocation = function renderAllocationWithConfiguredOrder() {
-    const sourceRows = hasCompleteAllocation(runtimeState.allocation) ? runtimeState.allocation.rows : [];
-    if (!sourceRows.length) {
-      for (const selector of ["#target-stack", "#actual-stack", "#alloc-legend", "#allocation-body"]) {
-        document.querySelector(selector).replaceChildren();
-      }
-      document.querySelector("#alloc-summary").textContent = "配置数据不足，暂不展示偏离结论。";
-      return;
+  let allocationSaving = false, allocationToastTimer;
+  function setAllocation(allocation) {
+    runtimeState.allocation = isAllocationPacket(allocation) ? allocation : null;
+    const saved = new Map(
+      (runtimeState.allocation?.rows || []).map((row) => [row.category, row]),
+    );
+    categories.forEach((category) => {
+      const row = saved.get(category.name);
+      category.target = numberOr(row?.target_ratio);
+      category.actual = numberOr(row?.actual_amount);
+    });
+  }
+  const allocationNumber = (value, digits = 2) =>
+    value === null ? "—" : new Intl.NumberFormat("zh-CN", {
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+    }).format(Object.is(value, -0) ? 0 : value);
+  const allocationSigned = (value, digits = 2) =>
+    value === null
+      ? "—"
+      : `${value > 0 ? "+" : ""}${allocationNumber(value, digits)}`;
+  function allocationToast(text) {
+    let notice = document.querySelector("#allocation-toast");
+    if (!notice) {
+      notice = document.createElement("div");
+      notice.id = "allocation-toast";
+      notice.className = "allocation-toast";
+      notice.setAttribute("role", "status");
+      notice.setAttribute("aria-atomic", "true");
+      document.body.append(notice);
     }
-    const colors = new Map(categories.map(category => [category.name, category.color]));
-    const rows = sourceRows.map(row => ({
-      name: row.category,
-      color: colors.get(row.category) || "#d2d7dd",
-      target: numberOr(row.target_ratio),
-      actual: numberOr(row.actual_ratio),
-      deviation: numberOr(row.deviation),
-      state: row.deviation_state,
-      adjust: numberOr(row.theoretical_adjustment_amount)
-    }));
-    const stack = (selector, values) => {
-      document.querySelector(selector).innerHTML = rows.map((category, index) =>
-        `<div class="stack-seg" data-cat="${escapeHtml(category.name)}" data-allocation-tooltip="${escapeHtml(category.name)} ${values[index].toFixed(1)}%" style="width:${values[index]}%"><span>${values[index].toFixed(1)}%</span></div>`
-      ).join("");
-    };
-    stack("#target-stack", rows.map(category => category.target));
-    stack("#actual-stack", rows.map(row => row.actual));
+    clearTimeout(allocationToastTimer);
+    notice.textContent = text;
+    if (text) {
+      allocationToastTimer = setTimeout(() => notice.textContent = "", 3000);
+    }
+  }
+  window.renderAllocation = function renderAllocationWithConfiguredOrder() {
+    const source = new Map(
+      (runtimeState.allocation?.rows || []).map((row) => [row.category, row]),
+    );
+    const colors = new Map(
+      categories.map((category) => [category.name, category.color]),
+    );
+    const rows = CATEGORY_ORDER.map((name) => {
+      const row = source.get(name);
+      return {
+        name,
+        color: colors.get(name),
+        target: numberOr(row?.target_ratio),
+        actual: numberOr(row?.actual_ratio),
+        deviation: numberOr(row?.deviation),
+        state: row?.deviation_state || "未配置",
+        adjust: numberOr(row?.theoretical_adjustment_amount),
+        targetAmount: numberOr(row?.target_amount),
+        amount: numberOr(row?.actual_amount),
+      };
+    });
+    for (const [type, key] of [["target", "target"], ["actual", "actual"]]) {
+      const stack = document.querySelector(`#${type}-stack`);
+      stack.innerHTML = rows.every((row) => row[key] !== null)
+        ? rows.map((row) =>
+          `<div class="stack-seg" data-cat="${
+            escapeHtml(row.name)
+          }" data-allocation-tooltip="${escapeHtml(row.name)} ${
+            allocationNumber(row[key], 1)
+          }%" style="width:${row[key]}%"><span>${
+            allocationNumber(row[key], 1)
+          }%</span></div>`
+        ).join("")
+        : '<span class="allocation-empty">未配置</span>';
+      document.querySelector(`[data-allocation-${type}-date]`).textContent =
+        runtimeState.allocation?.[`${type}_data_date`] || "-";
+    }
     bindAllocationTooltips();
-    document.querySelector("#alloc-legend").innerHTML = rows.map(category => `<span><i style="background:${category.color}"></i>${escapeHtml(category.name)}</span>`).join("");
-    const sorted = [...rows].sort((left, right) => {
-      if (allocationSort.key === "deviation") {
-        return (Math.abs(right.deviation) - Math.abs(left.deviation)) * (allocationSort.direction === "asc" ? -1 : 1);
+    document.querySelector("#alloc-legend").innerHTML = rows.map((row) =>
+      `<span><i style="background:${row.color}"></i>${
+        escapeHtml(row.name)
+      }</span>`
+    ).join("");
+    const sorted = [...rows].sort((a, b) => {
+      if (allocationSort.key === "category") {
+        return categoryRank.get(a.name) - categoryRank.get(b.name);
       }
-      return (categoryRank.get(left.name) ?? Number.MAX_SAFE_INTEGER) - (categoryRank.get(right.name) ?? Number.MAX_SAFE_INTEGER);
+      const left = a[allocationSort.key], right = b[allocationSort.key];
+      if (left === null || right === null) {
+        return left === right
+          ? categoryRank.get(a.name) - categoryRank.get(b.name)
+          : left === null
+          ? 1
+          : -1;
+      }
+      return (left - right) * (allocationSort.direction === "asc" ? 1 : -1) ||
+        categoryRank.get(a.name) - categoryRank.get(b.name);
     });
-    document.querySelectorAll("[data-allocation-sort]").forEach(button => {
-      const active = allocationSort.key === "deviation";
-      button.textContent = `偏离 ${active ? (allocationSort.direction === "asc" ? "↑" : "↓") : "↕"}`;
+    document.querySelectorAll("[data-allocation-sort]").forEach((button) => {
+      const active = allocationSort.key === button.dataset.allocationSort;
+      const label = button.textContent.replace(/[ ↕↑↓]+$/, "");
+      button.textContent = `${label} ${
+        active ? (allocationSort.direction === "asc" ? "↑" : "↓") : "↕"
+      }`;
       button.classList.toggle("active", active);
+      button.closest("th").setAttribute(
+        "aria-sort",
+        active
+          ? (allocationSort.direction === "asc" ? "ascending" : "descending")
+          : "none",
+      );
     });
-    document.querySelector("#allocation-body").innerHTML = sorted.map(row => {
-      const stateClass = /^明显/.test(row.state) ? "risk" : row.state === "关注" ? "warn" : "info";
-      return `<tr><td><i class="category-dot" style="background:${row.color}"></i>${escapeHtml(row.name)}</td><td class="num">${row.target.toFixed(1)}%</td><td class="num">${row.actual.toFixed(1)}%</td><td class="num ${row.deviation > 0 ? "pos" : row.deviation < 0 ? "neg" : ""}">${row.deviation > 0 ? "+" : ""}${row.deviation.toFixed(1)}pp</td><td><span class="badge ${stateClass}">${escapeHtml(row.state)}</span></td><td class="num ${row.adjust > 0 ? "pos" : row.adjust < 0 ? "neg" : ""}">${row.adjust > 0 ? "+" : ""}${money(row.adjust)}</td></tr>`;
-    }).join("");
-    const summary = document.querySelector("#alloc-summary");
-    if (summary) summary.textContent = runtimeState.allocation?.summary?.text || "配置数据不足，暂不展示偏离结论。";
+    document.querySelector("#allocation-body").innerHTML = sorted.map((row) =>
+      `<tr><td><i class="category-dot" style="background:${row.color}"></i>${
+        escapeHtml(row.name)
+      }</td><td class="num">${
+        row.target === null ? "—" : allocationNumber(row.target, 1) + "%"
+      }</td><td class="num">${
+        row.actual === null ? "—" : allocationNumber(row.actual, 1) + "%"
+      }</td><td class="num ${
+        row.deviation > 0 ? "pos" : row.deviation < 0 ? "neg" : ""
+      }">${allocationSigned(row.deviation, 1)}${
+        row.deviation === null ? "" : "pp"
+      }</td><td><span class="badge ${
+        /^明显/.test(row.state) ? "risk" : row.state === "关注" ? "warn" : "info"
+      }">${escapeHtml(row.state)}</span></td><td class="num">${
+        allocationSigned(row.adjust)
+      }</td><td class="num">${
+        allocationNumber(row.targetAmount)
+      }</td><td class="num">${allocationNumber(row.amount)}</td></tr>`
+    ).join("");
   };
 
   function bindAllocationTooltips() {
@@ -398,95 +509,146 @@
   }
 
   window.openEdit = function openAllocationEditor(mode) {
+    if (allocationSaving) return;
     editMode = mode;
-    document.querySelector("#edit-title").textContent = mode === "target" ? "编辑目标比例" : "编辑实际金额";
-    const today = new Date().toLocaleDateString("en-CA", {timeZone:"Asia/Shanghai"});
-    const hint = mode === "target" ? '<div class="target-total" id="target-total"></div>' : "";
-    const useFixture = runtimeState.source !== "api" || hasCompleteAllocation(runtimeState.allocation);
-    document.querySelector("#edit-grid").innerHTML = categories.map((category, index) =>
-      `<div class="edit-row"><label><i class="category-dot" style="background:${category.color}"></i>${category.name}</label><input type="number" min="0" ${mode === "target" ? 'max="100" step="0.1"' : 'step="0.01"'} data-edit-index="${index}" value="${useFixture ? (mode === "target" ? category.target : category.actual) : ""}"></div>`
-    ).join("") + hint + `<div class="edit-row"><label>数据日期</label><input type="date" id="edit-date" value="${today}"></div>`;
-    if (mode === "target") {
-      document.querySelectorAll("[data-edit-index]").forEach(input => input.addEventListener("input", updateTargetTotalHint));
-      updateTargetTotalHint();
-    }
+    const target = mode === "target",
+      rows = new Map(
+        (runtimeState.allocation?.rows || []).map((row) => [row.category, row]),
+      );
+    document.querySelector("#edit-title").textContent = target
+      ? "编辑目标比例"
+      : "编辑实际金额";
+    const today = new Date().toLocaleDateString("en-CA", {
+      timeZone: "Asia/Shanghai",
+    });
+    document.querySelector("#edit-grid").innerHTML =
+      '<span class="edit-column-label">配置类别</span>' +
+      `<span class="edit-column-label">${
+        target ? "目标配置比例（%）" : "实际金额（元）"
+      }</span>` + CATEGORY_ORDER.map((name, index) => {
+        const value = numberOr(
+          rows.get(name)?.[target ? "target_ratio" : "actual_amount"],
+        );
+        const color = categories.find((item) => item.name === name)?.color;
+        return `<div class="edit-row"><label for="allocation-input-${index}"><i class="category-dot" style="background:${color}"></i>${name}</label><input id="allocation-input-${index}" type="number" min="0" ${
+          target ? 'max="100" step="0.1"' : 'step="0.01"'
+        } data-edit-index="${index}" required value="${
+          value === null ? "" : value
+        }" aria-describedby="edit-error"></div>`;
+      }).join("") +
+      (target
+        ? '<div class="target-total" id="target-total" aria-live="polite"></div>'
+        : "") +
+      `<div class="edit-row"><label for="edit-date">数据日期</label><input type="date" id="edit-date" value="${today}" required aria-describedby="edit-error"></div>`;
+    document.querySelectorAll("#edit-grid input").forEach((input) =>
+      input.addEventListener("input", () => {
+        input.removeAttribute("aria-invalid");
+        if (target) updateTargetTotalHint();
+      })
+    );
+    if (target) updateTargetTotalHint();
     document.querySelector("#edit-error").textContent = "";
+    allocationToast("");
     document.querySelector("#edit-modal").showModal();
   };
-
+  function allocationError(message, fields = []) {
+    document.querySelector("#edit-error").textContent = message;
+    fields.forEach((field) => field.setAttribute("aria-invalid", "true"));
+    fields[0]?.focus();
+  }
   async function saveAllocationEditor() {
-    const inputs = [...document.querySelectorAll("[data-edit-index]")];
-    const rawValues = inputs.map(input => Number(input.value));
-    const errorNode = document.querySelector("#edit-error");
-    const date = document.querySelector("#edit-date").value;
-    const button = document.querySelector("#save-edit");
-    const precision = editMode === "target" ? 1 : 2;
-    const scale = 10 ** precision;
-    if (!date) {
-      errorNode.textContent = "请选择数据日期。";
-      return;
+    if (allocationSaving) return;
+    const modal = document.querySelector("#edit-modal"),
+      inputs = [...modal.querySelectorAll("[data-edit-index]")],
+      dateInput = modal.querySelector("#edit-date");
+    inputs.concat(dateInput).forEach((input) =>
+      input.removeAttribute("aria-invalid")
+    );
+    const missing = inputs.filter((input) => !input.value.trim());
+    if (!dateInput.value) missing.push(dateInput);
+    if (missing.length) {
+      return allocationError("请完整填写六类配置数据。", missing);
     }
-    if (inputs.some(input => input.value.trim() === "")) {
-      errorNode.textContent = "请填写各类别数值。";
-      return;
+    const mode = editMode,
+      target = mode === "target",
+      precision = target ? 1 : 2,
+      values = inputs.map((input) => Number(input.value));
+    const invalid = inputs.filter((input, i) =>
+      !Number.isFinite(values[i]) || values[i] < 0 ||
+      (target && values[i] > 100) ||
+      Number(values[i].toFixed(precision)) !== values[i]
+    );
+    if (invalid.length) {
+      return allocationError(
+        target
+          ? "目标配置比例须为0至100之间的数值，最多1位小数。"
+          : "实际配置金额须为非负数，最多2位小数。",
+        invalid,
+      );
     }
-    if (rawValues.some(value => !Number.isFinite(value) || value < 0)) {
-      errorNode.textContent = "请填写有效的非负数值。";
-      return;
-    }
-    if (editMode === "target" && rawValues.some(value => value > 100 || Math.abs(value * scale - Math.round(value * scale)) > 1e-8)) {
-      errorNode.textContent = "目标配置比例须为0至100之间的数值，最多1位小数。";
-      return;
-    }
-    if (editMode === "actual" && rawValues.some(value => Math.abs(value * scale - Math.round(value * scale)) > 1e-8)) {
-      errorNode.textContent = "实际配置金额须为非负数，最多2位小数。";
-      return;
-    }
-    const values = rawValues.map(value => Number(value.toFixed(precision)));
     const total = values.reduce((sum, value) => sum + value, 0);
-    if (editMode === "target" && Math.abs(total - 100) > 1e-8) {
-      errorNode.textContent = `目标配置比例合计须等于100%，当前为${total.toFixed(1)}%。`;
-      return;
+    if (!Number.isFinite(total)) {
+      return allocationError("数值合计超出可处理范围，请检查后重试。", inputs);
     }
-    if (editMode === "actual" && total <= 0) {
-      errorNode.textContent = "至少一个类别的实际金额须大于0。";
-      return;
+    if (target && Math.abs(total - 100) > 1e-8) {
+      return allocationError(
+        `目标配置比例合计须等于100%，当前合计为${total.toFixed(1)}%。`,
+        inputs,
+      );
     }
+    if (!target && total <= 0) {
+      return allocationError("至少一个类别的实际配置金额须大于0。", inputs);
+    }
+    const controls = [...modal.querySelectorAll("button,input")],
+      button = document.querySelector("#save-edit");
+    const token = runtimeState.token;
+    allocationSaving = true;
+    controls.forEach((control) => control.disabled = true);
+    button.textContent = "保存中…";
+    allocationError("");
     try {
-      button.disabled = true; button.textContent = "保存中…"; errorNode.textContent = "";
-      const result = await saveAllocation(editMode === "target" ? "target_ratio" : "actual_amount", date, categories.map((category, index) => ({category:category.name, value:values[index]})));
-      if (!Object.hasOwn(result, "allocation") || (result.allocation !== null && !hasCompleteAllocation(result.allocation))) {
-        throw new Error("配置保存响应不完整，请刷新页面核对后再操作。");
+      const result = await saveAllocation(
+        target ? "target_ratio" : "actual_amount",
+        dateInput.value,
+        CATEGORY_ORDER.map((category, i) => ({ category, value: values[i] })),
+      );
+      if (runtimeState.token !== token) return;
+      if (!isAllocationPacket(result.allocation)) {
+        throw new Error("allocation_response_invalid");
       }
-      runtimeState.allocation = result.allocation;
-      const savedRows = new Map((result.allocation?.rows || []).map(row => [row.category, row]));
-      categories.forEach(category => {
-        const row = savedRows.get(category.name);
-        if (!row) return;
-        category.target = numberOr(row.target_ratio, category.target);
-        category.actual = numberOr(row.actual_amount, category.actual);
-        category.actualRatio = numberOr(row.actual_ratio, category.actualRatio);
-        category.deviation = numberOr(row.deviation, category.deviation);
-        category.deviationState = row.deviation_state || category.deviationState;
-        category.adjustment = numberOr(row.theoretical_adjustment_amount, category.adjustment);
-      });
+      setAllocation(result.allocation);
       window.renderAllocation();
-      if (result.allocation === null) {
-        document.querySelector("#alloc-summary").textContent = "配置已保存，另一类配置尚未补齐，暂不展示偏离结论。";
-      }
-      document.querySelector("#edit-modal").close();
+      modal.close();
+      allocationToast(target ? "目标比例保存成功。" : "实际金额保存成功。");
     } catch (error) {
-      errorNode.textContent = /Failed to fetch/i.test(error.message || "")
-        ? "本地文件预览无法连接 Supabase；请在正式 HTTPS 页面保存配置。"
-        : (error.message || "保存失败，请稍后重试。");
+      if (runtimeState.token !== token) return;
+      const messages = {
+        allocation_save_failed: "保存失败，请稍后重试。",
+        invalid_payload: "配置数据或数据日期无效，请检查后重试。",
+        invalid_categories_or_values: "配置数据格式无效，请检查数值及小数位数。",
+        invalid_configuration: "配置校验未通过，请检查后重试。",
+        target_ratio_must_total_100: "目标配置比例合计须等于100%。",
+        actual_amount_must_not_be_all_zero: "至少一个类别的实际配置金额须大于0。",
+        allocation_response_invalid: "未能确认保存结果，请刷新核对后再操作。",
+      };
+      allocationError(
+        /Failed to fetch|NetworkError|fetch failed/i.test(error.message || "")
+          ? "未收到保存结果，请刷新核对后再操作。"
+          : messages[error.message] || error.message || "保存失败，请稍后重试。",
+      );
     } finally {
-      button.disabled = false; button.textContent = "确定";
+      allocationSaving = false;
+      controls.forEach((control) => control.disabled = false);
+      button.textContent = "确定";
     }
   }
-
-  document.addEventListener("click", event => {
+  document.querySelector("#edit-modal").addEventListener("cancel", (event) => {
+    if (allocationSaving) event.preventDefault();
+  });
+  document.addEventListener("click", (event) => {
     if (!event.target.closest("#save-edit")) return;
-    event.preventDefault(); event.stopImmediatePropagation();
+    event.preventDefault();
+    event.stopImmediatePropagation();
     saveAllocationEditor();
   }, true);
 
@@ -526,9 +688,8 @@
   document.addEventListener("click", event => {
     const button = event.target.closest("[data-allocation-sort]");
     if (!button) return;
-    allocationSort = allocationSort.key === "deviation"
-      ? {key: "deviation", direction: allocationSort.direction === "desc" ? "asc" : "desc"}
-      : {key: "deviation", direction: "desc"};
+    const key=button.dataset.allocationSort;
+    allocationSort={key,direction:allocationSort.key===key&&allocationSort.direction==="desc"?"asc":"desc"};
     window.renderAllocation();
   });
 
@@ -654,7 +815,7 @@
       : "";
     const overview = [
       metric("趋势建议", safeBadge(asset.advice)),
-      metric("综合状态", safeBadge(asset.status)),
+      metric("综合状态", safeTrendBadge(asset.status)),
       metric("股息率", yieldText),
       metric("分红保障", safeBadge(asset.dividendSafety)),
       metric("基本面状态", safeBadge(asset.fund)),
@@ -691,7 +852,7 @@
       ? `最近 PE ${num(numberOr(lastPe.pe))}（${escapeHtml(peDate)}）${numberOr(lastPe.pe_percentile) === null ? "" : ` · 百分位 ${num(numberOr(lastPe.pe_percentile))}%`}${peDate < marketDate ? " · PE 尚未更新至行情日" : ""}`
       : runtimeState.source === "api" ? "暂无历史 PE 数据" : "本地 Mock 数据";
     const pePane = `<div class="chart-box"><div class="chart-title"><h4>PE 与百分位历史</h4><small>${peCaption}</small></div><canvas class="pe-canvas" id="pe-chart"></canvas><div class="chart-legend"><span>PE（左轴）</span><span>PE 百分位（右轴）</span></div></div>`;
-    return `<div class="overview-grid">${metric("投资建议", safeBadge(asset.advice))}${metric("综合状态", safeBadge(asset.status))}${metric("短期趋势", safeBadge(asset.short))}${metric("中期趋势", safeBadge(asset.mid))}${metric("长期趋势", safeBadge(asset.long))}${metric("PE / PE百分位", peSummary)}${metric("MA120 / MA200", `${num(numberOr(asset.ma120))} / ${num(numberOr(asset.ma200))}`)}${metric("斜率", `MA120 ${pct(numberOr(asset.s120))} · MA200 ${pct(numberOr(asset.s200))}`)}</div><div class="reason"><b>判断依据：</b>${escapeHtml(asset.long || "数据不足")}；${escapeHtml(asset.mid || "数据不足")}；当前投资建议为“${escapeHtml(asset.advice || "数据不足")}”。</div>${pricePane}${pePane}<p class="data-note">${dataNote}</p>`;
+    return `<div class="overview-grid">${metric("投资建议", safeBadge(asset.advice))}${metric("综合状态", safeTrendBadge(asset.status))}${metric("短期趋势", safeTrendBadge(asset.short))}${metric("中期趋势", safeTrendBadge(asset.mid))}${metric("长期趋势", safeTrendBadge(asset.long))}${metric("PE / PE百分位", peSummary)}${metric("MA120 / MA200", `${num(numberOr(asset.ma120))} / ${num(numberOr(asset.ma200))}`)}${metric("斜率", `MA120 ${pct(numberOr(asset.s120))} · MA200 ${pct(numberOr(asset.s200))}`)}</div><div class="reason"><b>判断依据：</b>${escapeHtml(asset.long || "数据不足")}；${escapeHtml(asset.mid || "数据不足")}；当前投资建议为“${escapeHtml(asset.advice || "数据不足")}”。</div>${pricePane}${pePane}<p class="data-note">${dataNote}</p>`;
   };
 
   async function apiFetch(path) {
@@ -1186,10 +1347,14 @@
   bindResearchTooltips();
   setInterval(async () => {
     if (runtimeState.source !== "api" || document.hidden) return;
+    const version = runtimeState.version, token = runtimeState.token, generation = publicationGeneration, request = ++publicationRequest;
+    const stillCurrent = () => runtimeState.source === "api" && runtimeState.version === version && runtimeState.token === token && publicationGeneration === generation && publicationRequest === request;
     try {
-      const status = await apiFetch(`/data-status?version=${encodeURIComponent(runtimeState.version || "")}`);
-      renderPublicationStatus(status);
-    } catch (_) { /* The last successful status remains visible until the next check. */ }
+      const status = await apiFetch(`/data-status?version=${encodeURIComponent(version || "")}`);
+      if (stillCurrent()) renderPublicationStatus(status);
+    } catch (_) {
+      if (stillCurrent() && publicationPacket) renderPublicationStatus(publicationPacket, true);
+    }
   }, 60000);
   boot();
 })();

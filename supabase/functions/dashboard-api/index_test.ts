@@ -1,4 +1,5 @@
 import { assertEquals, assert } from "jsr:@std/assert@1";
+import {actualDate, publicationStatus, nextPublication} from "./publication.ts";
 
 // Run the real Edge handler and Supabase client against in-memory HTTP responses.
 // The fake fetch rejects every unrecognized URL, including any external request.
@@ -16,6 +17,7 @@ let calls: URL[];
 let historyFailure: boolean;
 let marketDate: string | null;
 let assetType: string;
+let runtimeFailure = false;
 
 const rows = Array.from({length:1103}, (_, index) => ({trade_date:`day-${index}`, close:index}));
 function reset() {
@@ -24,6 +26,7 @@ function reset() {
   historyFailure = false;
   marketDate = "2026-11-18";
   assetType = "股票";
+  runtimeFailure = false;
 }
 reset();
 globalThis.fetch = ((input: RequestInfo | URL) => {
@@ -33,7 +36,8 @@ globalThis.fetch = ((input: RequestInfo | URL) => {
   const json = (data: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(data), {status, headers:{"Content-Type":"application/json"}}));
   if (url.pathname === "/auth/v1/user") return json({id:"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", app_metadata:{role:"viewer", permissions}});
   if (url.pathname === "/rest/v1/rpc/review_overview") return json({invalidations:[]});
-  if (url.pathname === "/rest/v1/rpc/dashboard_runtime_status") return json({current_version_id:"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"});
+  if (url.pathname === "/rest/v1/rpc/dashboard_runtime_status") return runtimeFailure ? json({message:"status unavailable"},500) : json({state:"current",current_version_id:"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"});
+  if (url.pathname === "/rest/v1/dashboard_publication_checks") return json([{dashboard_version_id:"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}]);
   if (url.pathname === "/rest/v1/dashboard_versions") return json([{
     dashboard_version_id:"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", payload:{assets:[{
       symbol:"sh600938", market:"CN", asset_type:assetType, trade_date:marketDate,
@@ -94,6 +98,74 @@ Deno.test("history query failure remains local to the history response", async (
   assertEquals(response.status, 500);
   await response.body?.cancel();
 });
+const publicationNow = new Date("2026-11-29T04:00:00Z");
+const publicationVersion = {dashboard_version_id:"published-v1"};
+const publicationAssets = [{name:"沪深300",symbol:"000300",market:"CN",trade_date:"2026-11-27"}];
+const healthyRuntime = {state:"current",current_version_id:"published-v1",calendars:[{market:"CN",trade_date:"2026-11-29",is_trading_day:true}]};
+Deno.test("market summary takes maximum actual date and keeps simultaneous closure and delay flags", () => {
+  const view=publicationStatus(publicationVersion,[...publicationAssets,{name:"云铝",symbol:"000807",market:"CN",trade_date:"2026-11-27",last_valid_trade_date:"2026-11-26",data_status:"delayed"}],{...healthyRuntime,calendars:[{market:"CN",trade_date:"2026-11-29",is_trading_day:false,previous_trade_date:"2026-11-27",next_trade_date:"2026-11-30"}]},publicationNow);
+  assertEquals(view.label,"行情延迟"); assertEquals(view.markets[0].date,"2026-11-27");
+  assertEquals(view.markets[0].flags,["休市","数据延迟"]);
+  assert(view.details.some(d=>d.text.includes("2026-11-28至2026-11-29")));
+  assert(view.details.some(d=>d.text.includes("云铝") && d.text.includes("2026-11-26")));
+});
+Deno.test("missing actual history never uses the expected trade_date as an observation", () => {
+  const asset={...publicationAssets[0],data_status:"delayed",last_valid_trade_date:null};
+  assertEquals(actualDate(asset),null);
+  const view=publicationStatus(publicationVersion,[asset],healthyRuntime,publicationNow);
+  assertEquals(view.markets[0].date,null); assert(view.details.some(d=>d.text.includes("实际日期-")));
+});
+Deno.test("priority retains all details while publishing failure wins", () => {
+  const asset={...publicationAssets[0],data_status:"delayed",last_valid_trade_date:"2026-11-26"};
+  const view=publicationStatus(publicationVersion,[asset],{...healthyRuntime,state:"failed",calendars:[],latest_attempt:{status:"failed",finished_at:"2026-11-29T03:00:00Z",error:"校验失败"}},publicationNow);
+  assertEquals(view.label,"发布失败");
+  assertEquals(new Set(view.details.map(d=>d.kind)),new Set(["交易日历未知","行情延迟","发布失败"]));
+  assertEquals(view.details.find(d=>d.kind==="发布失败")?.occurred_at,"2026-11-29T03:00:00Z");
+});
+Deno.test("calendar unknown outranks delays; stale calendars cannot imply holiday", () => {
+  const view=publicationStatus(publicationVersion,[{...publicationAssets[0],data_status:"delayed"}],{...healthyRuntime,calendars:[{market:"CN",trade_date:"2026-11-28",is_trading_day:false}]},publicationNow);
+  assertEquals(view.label,"交易日历未知"); assertEquals(view.markets[0].flags,["数据延迟"]);
+});
+Deno.test("calendar dates use each market local day rather than the Beijing day", () => {
+  const view=publicationStatus(publicationVersion,[{market:"US",trade_date:"2026-11-27"}],{state:"current",calendars:[{market:"US",trade_date:"2026-11-28",is_trading_day:false}]},new Date("2026-11-29T04:00:00Z"));
+  assertEquals(view.label,"市场休市");
+});
+Deno.test("unknown runtime preserves known snapshot dates without inventing market flags", () => {
+  const view=publicationStatus(publicationVersion,publicationAssets,null,publicationNow);
+  assertEquals(view.label,"运行状态未知"); assertEquals(view.markets[0].date,"2026-11-27"); assertEquals(view.markets[0].flags,[]);
+});
+Deno.test("unchanged healthy data is normal and pending carries a future planned time", () => {
+  assertEquals(publicationStatus(publicationVersion,publicationAssets,healthyRuntime,publicationNow).label,"数据正常");
+  const view=publicationStatus(publicationVersion,publicationAssets,{...healthyRuntime,state:"pending"},publicationNow);
+  assertEquals(view.label,"已入库待发布"); assert(view.details.some(d=>d.text.includes("2026-11-29 20:30")));
+  assertEquals(nextPublication(new Date("2026-11-29T22:00:00Z")),"2026-11-30 07:30");
+  assertEquals(nextPublication(new Date("2026-11-30T00:01:00Z")),"2026-11-30 08:10");
+  assertEquals(nextPublication(new Date("2026-11-30T01:30:00Z")),"2026-11-30 20:30");
+});
+Deno.test("stale successful attempt is never described as the latest failure", () => {
+  const view=publicationStatus(publicationVersion,publicationAssets,{...healthyRuntime,state:"failed",latest_attempt:{status:"succeeded",finished_at:"old-date"},latest_batch:{tasks:{"sync-market:CN":"failed"}}},publicationNow);
+  const failure=view.details.find(d=>d.kind==="发布失败")!;
+  assertEquals(failure.occurred_at,undefined); assert(failure.text.includes("sync-market:CN"));
+});
+Deno.test("data-status keeps selected snapshot usable when runtime RPC fails", async () => {
+  reset();runtimeFailure=true;
+  const response=await handler(new Request("https://edge-test.invalid/functions/v1/dashboard-api/data-status?version=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",{headers:{Authorization:"Bearer test"}}));
+  assertEquals(response.status,200);const body=await response.json();
+  assertEquals(body.publication.label,"运行状态未知");assertEquals(body.publication.markets[0].date,"2026-11-18");
+  const query=calls.find(url=>url.pathname.endsWith("dashboard_versions"))!;
+  assertEquals(query.searchParams.get("dashboard_version_id"),"eq.bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
+});
+
+Deno.test("overview recovers the last successful publication rather than newest generated content", async () => {
+  reset();runtimeFailure=true;
+  const response=await handler(new Request("https://edge-test.invalid/functions/v1/dashboard-api/data-status",{headers:{Authorization:"Bearer test"}}));
+  assertEquals(response.status,200);await response.body?.cancel();
+  const check=calls.find(url=>url.pathname.endsWith("dashboard_publication_checks"))!;
+  assertEquals(check.searchParams.get("status"),"eq.succeeded");assertEquals(check.searchParams.get("order"),"finished_at.desc");
+  const version=calls.find(url=>url.pathname.endsWith("dashboard_versions"))!;
+  assertEquals(version.searchParams.get("dashboard_version_id"),"eq.bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
+});
+
 Deno.test("restore process test boundaries", () => {
   globalThis.fetch = originalFetch;
   envNames.forEach((name, i) => originalEnv[i] === undefined ? Deno.env.delete(name) : Deno.env.set(name, originalEnv[i]!));

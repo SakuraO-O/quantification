@@ -5,7 +5,7 @@ from bisect import bisect_left
 import numpy as np
 import pandas as pd
 
-from .config import PE_MIN_PERIODS, PE_WINDOW_ROWS
+from .config import MIN_HISTORY_ROWS, PE_MIN_PERIODS, PE_WINDOW_ROWS
 from .dividends import calculate_dividend_yield
 
 
@@ -19,11 +19,15 @@ def percentile_last(values):
     return float((clean <= clean[-1]).mean() * 100)
 
 
-def add_indicators(frame):
+def add_indicators(frame, *, use_previous_year_close=True):
     data = frame.copy()
     data["daily_return"] = data["close"] / data["close"].shift(1) - 1
-    year_start_close = data.groupby(data["date"].dt.year)["close"].transform("first")
-    data["return_ytd"] = data["close"] / year_start_close - 1
+    years = data["date"].dt.year
+    year_end_close = data.groupby(years)["close"].agg(lambda values: values.iloc[-1])
+    ytd_base = (years - 1).map(year_end_close) if use_previous_year_close else data.groupby(years)["close"].transform("first")
+    data["return_ytd"] = (data["close"] / ytd_base - 1).where(
+        np.isfinite(data["close"]) & np.isfinite(ytd_base) & (ytd_base > 0)
+    )
     data["return_1w"] = data["close"] / data["close"].shift(5) - 1
     data["return_1m"] = data["close"] / data["close"].shift(21) - 1
     data["return_1y"] = data["close"] / data["close"].shift(252) - 1
@@ -54,7 +58,16 @@ def slope_direction(value, threshold):
     return "走平"
 
 
+def _finite_inputs(row, fields):
+    try:
+        return all(np.isfinite(row.get(field, np.nan)) for field in fields)
+    except (TypeError, ValueError):
+        return False
+
+
 def determine_short_trend(row):
+    if not _finite_inputs(row, ["close", "MA20", "ma20_slope_5d"]):
+        return "数据不足"
     if row["close"] > row["MA20"] and row["ma20_slope_5d"] > 0.01:
         return "短期强势"
     if row["close"] < row["MA20"] and row["ma20_slope_5d"] < -0.01:
@@ -63,30 +76,32 @@ def determine_short_trend(row):
 
 
 def determine_mid_trend(row):
+    if not _finite_inputs(row, ["close", "MA60", "MA120", "ma120_slope_20d"]):
+        return "数据不足"
     if row["close"] < row["MA120"] and row["MA60"] < row["MA120"] and row["ma120_slope_20d"] < -0.005:
         return "中期下跌"
     if row["close"] > row["MA120"] and row["MA60"] > row["MA120"] and row["ma120_slope_20d"] > 0.005:
         return "中期上升"
-    if row["close"] > row["MA120"] and (row["MA60"] <= row["MA120"] or abs(row["ma120_slope_20d"]) <= 0.005):
-        return "中期修复"
-    if row["close"] < row["MA120"] and row["ma120_slope_20d"] <= 0.005:
+    if row["close"] < row["MA120"] and row["ma120_slope_20d"] < 0.005:
         return "中期转弱"
     return "中期修复"
 
 
 def determine_long_trend(row):
+    if not _finite_inputs(row, ["close", "MA120", "MA200", "ma200_slope_40d"]):
+        return "数据不足"
     if row["close"] < row["MA200"] and row["MA120"] < row["MA200"] and row["ma200_slope_40d"] < -0.005:
         return "长期下跌"
     if row["close"] > row["MA200"] and row["MA120"] > row["MA200"] and row["ma200_slope_40d"] > 0.005:
         return "长期上升"
-    if row["close"] > row["MA200"] and (row["MA120"] <= row["MA200"] or abs(row["ma200_slope_40d"]) <= 0.005):
-        return "长期修复"
-    if row["close"] < row["MA200"] and row["ma200_slope_40d"] >= -0.005:
+    if row["close"] < row["MA200"] and row["ma200_slope_40d"] < -0.005:
         return "长期转弱"
     return "长期修复"
 
 
 def determine_overall_status(row):
+    if any(row.get(field) in {None, "", "数据不足", "数据预热"} for field in ["short_trend", "mid_trend", "long_trend"]):
+        return "数据不足"
     if row["mid_trend"] == "中期下跌" and row["long_trend"] == "长期下跌":
         return "下跌通道"
     if row["short_trend"] == "短期强势" and row["mid_trend"] == "中期上升" and row["long_trend"] == "长期上升":
@@ -103,15 +118,15 @@ def determine_overall_status(row):
 
 
 def valuation_status(value):
-    if pd.isna(value):
+    if not _finite_inputs({"value": value}, ["value"]) or not 0 <= value <= 100:
         return "估值数据缺失"
-    if value < 15:
+    if value <= 15:
         return "极低估"
-    if value < 35:
+    if value <= 35:
         return "低估"
-    if value < 70:
+    if value <= 70:
         return "合理"
-    if value < 90:
+    if value <= 90:
         return "高估"
     return "极高估"
 
@@ -195,7 +210,7 @@ def build_signals(row):
 
 
 def enrich_history(frame, asset):
-    data = add_indicators(frame)
+    data = add_indicators(frame, use_previous_year_close=asset["asset_type"] == "指数")
     required = ["MA20", "MA60", "MA120", "MA200", "ma20_slope_5d", "ma60_slope_10d", "ma120_slope_20d", "ma200_slope_40d"]
     for column in ["short_trend", "mid_trend", "long_trend", "overall_status", "valuation_status", "investment_advice", "signal_tags"]:
         data[column] = ""
@@ -215,21 +230,20 @@ def enrich_history(frame, asset):
     if asset["asset_type"] == "指数" and "pe_percentile_period_override" in data:
         data["pe_percentile_period"] = data["pe_percentile_period_override"].fillna(data["pe_percentile_period"])
     data.loc[data["pe_percentile"].isna(), "pe_percentile_period"] = ""
-    ready = ~data[required].isna().any(axis=1)
-    for idx in data[ready].index:
+    # Each trend has its own inputs; advice additionally requires full warm-up.
+    for position, idx in enumerate(data.index):
         row = data.loc[idx]
         data.at[idx, "short_trend"] = determine_short_trend(row)
         data.at[idx, "mid_trend"] = determine_mid_trend(row)
         data.at[idx, "long_trend"] = determine_long_trend(row)
         data.at[idx, "overall_status"] = determine_overall_status(data.loc[idx])
         data.at[idx, "valuation_status"] = valuation_status(row["pe_percentile"]) if asset["asset_type"] == "指数" else ""
+        advice_ready = _finite_inputs(row, ["close", *required])
+        if asset["asset_type"] == "指数":
+            advice_ready = advice_ready and position + 1 >= MIN_HISTORY_ROWS
         data.at[idx, "investment_advice"] = (
-            determine_index_investment_advice(data.loc[idx])
-            if asset["asset_type"] == "指数"
+            determine_index_investment_advice(data.loc[idx]) if asset["asset_type"] == "指数"
             else determine_stock_trend_advice(data.loc[idx])
-        )
+        ) if advice_ready else "数据不足"
         data.at[idx, "signal_tags"] = ", ".join(build_signals(data.loc[idx]))
-    data.loc[~ready, "overall_status"] = "数据预热"
-    if asset["asset_type"] == "指数":
-        data.loc[~ready, "valuation_status"] = data.loc[~ready, "pe_percentile"].map(valuation_status)
     return data

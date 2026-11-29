@@ -3,3 +3,5 @@
 .review-dialog [hidden]{display:none!important}
 
 #review-workbench[open]{display:flex;flex-direction:column}#review-workbench>.review-scroll{min-height:0;flex:1 1 auto}#review-workbench>:not(.review-scroll){flex-shrink:0}
+
+.review-worker{display:flex;justify-content:space-between;gap:20px;align-items:center;border:1px solid #dfe5ea;border-radius:8px;margin:16px;padding:16px 20px;background:#fff}.review-worker p{color:#687684;font-size:12px;margin:6px 0}.review-worker small{color:#687684;font-size:11px}.review-worker>div:last-child{display:flex;align-items:center;gap:14px}.review-worker details{font-size:12px;max-width:320px}.review-worker summary{cursor:pointer;color:#53616d}@media(max-width:700px){.review-worker{align-items:flex-start;flex-direction:column}.review-worker>div:last-child{flex-wrap:wrap}}

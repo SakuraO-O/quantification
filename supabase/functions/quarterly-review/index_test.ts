@@ -23,6 +23,9 @@ globalThis.fetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
   if(url.pathname==='/rest/v1/rpc/review_command')return conflict?json({message:'review_version_changed',code:'P0001'},400):json(body.p_action==='publish'?job:[]);
   if(url.pathname==='/rest/v1/rpc/review_prepare_dispatch')return json(true);
   if(url.pathname==='/rest/v1/rpc/review_publish_dispatched')return json(null);
+  if(url.pathname==='/rest/v1/rpc/review_item')return json({id:'11111111-1111-1111-1111-111111111111',security_id:'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'});
+  if(url.pathname==='/rest/v1/rpc/review_history'||url.pathname==='/rest/v1/source_documents')return json([]);
+  if(url.pathname==='/rest/v1/review_jobs')return json([{state:'cancelled',error:'worker_offline'}]);
   if(url.pathname==='/rest/v1/quarterly_review_records')return json([]);
   throw new Error(`Unmocked ${url.pathname}`);
 }) as typeof fetch;
@@ -69,6 +72,16 @@ Deno.test('live invalidation blanks affected cumulative dependencies but preserv
   assertEquals(q.metrics.a.value,null);assertEquals(q.metrics.a.status,'更新待确认');assertEquals(q.metrics.b.value,50);assertEquals(asset.close,20);assertEquals(asset.fundamental_status,null);assertEquals(asset.dividend_safety_status,null);
   assertEquals(original.quarterly.metrics.a.value,100);
   assertEquals(applyReviewInvalidations([{symbol:'sh600000',quarterly:{years:[2024]}}],{invalidations:[{symbol:'sh600000'}]})[0].quarterly,null);
+});
+Deno.test('detail reads clean up stale jobs before returning manual operation state',async()=>{
+  reset();const response=await handler(request('/detail/financial/11111111-1111-1111-1111-111111111111'));
+  assertEquals(response.status,200);const data=await response.json();assertEquals(data.jobs[0].state,'cancelled');
+  const reaped=calls.findIndex(c=>c.url.pathname.endsWith('/review_reap'));
+  const item=calls.findIndex(c=>c.url.pathname.endsWith('/review_item'));assert(reaped>=0&&reaped<item);
+});
+Deno.test('browser cannot forge local worker presence',async()=>{
+  reset();const response=await handler(request('/heartbeat',{p_state:'online'}));assertEquals(response.status,400);await response.body?.cancel();
+  assert(!calls.some(c=>c.url.pathname.endsWith('/review_heartbeat')));
 });
 Deno.test('restore review test process boundaries',()=>{
   globalThis.fetch=oldFetch;names.forEach((n,i)=>oldEnv[i]===undefined?Deno.env.delete(n):Deno.env.set(n,oldEnv[i]!));
