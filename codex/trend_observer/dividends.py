@@ -146,9 +146,11 @@ def annual_dividend_summary(events: list[dict], trade_date: str | date, close, *
         relevant = [e for e in events if str(e.get("report_period", ""))[:4] == str(fiscal_year)
                     and e.get("is_current") is not False and not e.get("superseded_by_plan_key")
                     and str(e.get("announcement_date") or e.get("approval_date") or e.get("ex_date") or "9999")[:10] <= day.isoformat()]
-        if not relevant:
+        undated = any(str(e.get("report_period", ""))[:4] == str(fiscal_year) and e.get("is_current") is not False
+                      and not e.get("superseded_by_plan_key") and not (e.get("announcement_date") or e.get("approval_date") or e.get("ex_date")) for e in events)
+        if not relevant and not undated:
             result.update(implemented_dividend_status="暂无记录", approved_dividend_status="暂无记录")
-        elif all(e.get("event_stage") == "proposal" for e in relevant):
+        elif relevant and all(e.get("event_stage") == "proposal" and e.get("verification_status") == "verified" for e in relevant):
             result.update(implemented_dividend_status="暂无记录", approved_dividend_status="方案待批准")
         return result
     implemented = sum((item[1] for item in plans.values() if item[2]), Decimal(0))
