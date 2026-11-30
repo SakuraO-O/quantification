@@ -260,6 +260,10 @@ class QuarterlyTest(unittest.TestCase):
         self.assertFalse(store.tables["dividend_events"][0]["is_current"])
         current = [row for row in store.tables["dividend_events"] if row["is_current"]]
         self.assertEqual(len(current), 1)
+        with_basis = dict(base, dividends=[dict(plan("implemented", "implementation"), share_basis_date="2026-06-20")])
+        self.assertEqual(import_quarterly_evidence(store, with_basis, fetch_document=lambda _url: raw)["dividends"], 1)
+        self.assertEqual(import_quarterly_evidence(store, with_basis, fetch_document=lambda _url: raw)["dividends"], 0)
+        self.assertEqual(next(row for row in store.tables["dividend_events"] if row["is_current"])["share_basis_date"], "2026-06-20")
         result = build_quarterly(store.tables["financial_facts"], store.tables["dividend_events"],
                                  store.tables["source_documents"], store.tables["dividend_year_reviews"])
         self.assertEqual(result["dividends"]["2025"]["payout_ratio"], 50)

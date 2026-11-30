@@ -7,22 +7,29 @@ import numpy as np
 import pandas as pd
 
 
+def _number(value):
+    try:
+        value = Decimal(str(value))
+        return value if value.is_finite() else None
+    except (ValueError, ArithmeticError):
+        return None
+
+
 def calculate_dividend_yield(dividend, close):
     if pd.isna(dividend) or pd.isna(close) or close <= 0:
         return np.nan
     return round(dividend / close * 100, 2)
 
 
-def annual_dividend_summary(events: list[dict], trade_date: str | date, close) -> dict:
+def annual_dividend_summary(events: list[dict], trade_date: str | date, close, *, fiscal_year: int | None = None) -> dict:
     """Prior report-year dividends approved by the market date, counted once per plan."""
     day = date.fromisoformat(str(trade_date)[:10])
-    fiscal_year = day.year - 1
     result = {"dividend_fiscal_year": fiscal_year, "last_year_dividend": None,
               "dividend_yield": None, "dividend_yield_status": "数据不足",
-              "dividend_yield_issue": "上一报告年度未找到已实施或已批准的分红",
+              "dividend_yield_issue": "年报参考年度未找到已实施或已批准的分红",
               "implemented_dividend_per_share": None, "approved_dividend_per_share": None}
-    if pd.isna(close) or close <= 0:
-        result["dividend_yield_issue"] = "当日收盘价缺失或无效"
+    if fiscal_year is None:
+        result["dividend_yield_issue"] = "尚无可用完整年报，分红参考年度待核对"
         return result
     reviewed_periods = {str(event.get("report_period")) for event in events
                         if str(event.get("report_period", ""))[:4] == str(fiscal_year)
@@ -35,6 +42,47 @@ def annual_dividend_summary(events: list[dict], trade_date: str | date, close) -
     if ambiguous:
         result["dividend_yield_issue"] = "同一报告期候选与已核验方案关联待核对"
         return result
+    # A reviewed stock action changes share count; cash-only factors must not
+    # be used to translate per-share dividends to the quote-date share basis.
+    actions = {}
+    action_versions = {}
+    live_plans = {e.get("plan_key") for e in events if e.get("is_current") is not False}
+    for event in events:
+        key = event.get("plan_key") or event.get("announcement_id")
+        effective = str(event.get("announcement_date") or event.get("ex_date") or "")[:10]
+        if effective > day.isoformat() or event.get("superseded_by_plan_key"):
+            continue
+        if event.get("is_current") is False and (not event.get("plan_key") or event.get("plan_key") not in live_plans):
+            continue
+        prior = action_versions.get(key)
+        if prior is None or int(event.get("version") or 1) > int(prior.get("version") or 1):
+            action_versions[key] = event
+    for event in action_versions.values():
+        ex = str(event.get("ex_date") or "")[:10]
+        if (event.get("event_stage") != "implemented" or not ex or ex > day.isoformat()
+                or event.get("superseded_by_plan_key")):
+            continue
+        bonus, transfer = event.get("bonus_shares_per_share"), event.get("transfer_shares_per_share")
+        if bonus is None or transfer is None:
+            # Unknown actions can affect dividends from the reference year onward.
+            if ex >= f"{fiscal_year}-01-01":
+                result["dividend_yield_issue"] = "送转股比例待核对"
+                return result
+            continue
+        bonus, transfer = _number(bonus), _number(transfer)
+        if bonus is None or transfer is None or bonus < 0 or transfer < 0:
+            result["dividend_yield_issue"] = "送转股比例无效"
+            return result
+        ratio = bonus + transfer
+        if ratio and ex >= f"{fiscal_year}-01-01":
+            if event.get("verification_status") != "verified":
+                result["dividend_yield_issue"] = "送转股事实尚未核验"
+                return result
+            key = event.get("plan_key") or event.get("announcement_id")
+            if not key or key in actions:
+                result["dividend_yield_issue"] = "送转股方案重复或标识缺失"
+                return result
+            actions[key] = (ex, 1 + ratio)
     plans = {}
     for event in events:
         period = event.get("report_period")
@@ -68,17 +116,38 @@ def annual_dividend_summary(events: list[dict], trade_date: str | date, close) -
             return result
         if prior and prior[0] > version:
             continue
+        if event.get("verification_status") != "verified":
+            result["dividend_yield_issue"] = "分红方案尚未核验"
+            return result
         amount = event.get("cash_dividend_per_share")
-        if amount is None or pd.isna(amount) or not Decimal(str(amount)).is_finite() or Decimal(str(amount)) < 0:
+        if _number(amount) is None or _number(amount) < 0:
             result["dividend_yield_issue"] = "分红金额缺失或无效"
             return result
-        plans[identity] = (version, Decimal(str(amount)), bool(implemented))
+        amount = Decimal(str(amount))
+        # Implemented cash amounts are quoted per share immediately before their
+        # own ex-date; approved plans need an explicit basis when actions exist.
+        basis = str(event.get("share_basis_date") or "")[:10]
+        if basis:
+            try:
+                if date.fromisoformat(basis) > day:
+                    raise ValueError("future share basis")
+            except ValueError:
+                result["dividend_yield_issue"] = "每股基准日期无效或晚于行情日"
+                return result
+        if actions and not basis and not implemented:
+            result["dividend_yield_issue"] = "待实施方案的每股基准日期待核对"
+            return result
+        for action_date, multiplier in actions.values():
+            if (basis and basis < action_date) or (not basis and ex_date and str(ex_date)[:10] <= action_date):
+                amount /= multiplier
+        plans[identity] = (version, amount, bool(implemented))
     if not plans:
         return result
     implemented = sum((item[1] for item in plans.values() if item[2]), Decimal(0))
     approved = sum((item[1] for item in plans.values() if not item[2]), Decimal(0))
     total = implemented + approved
-    result.update(last_year_dividend=float(total), dividend_yield=calculate_dividend_yield(float(total), close),
+    valid_close = _number(close) is not None and _number(close) > 0
+    result.update(last_year_dividend=float(total), dividend_yield=calculate_dividend_yield(float(total), close) if valid_close else None,
                   implemented_dividend_per_share=float(implemented), approved_dividend_per_share=float(approved),
-                  dividend_yield_status="已计算", dividend_yield_issue=None)
+                  dividend_yield_status="已计算" if valid_close else "数据不足", dividend_yield_issue=None if valid_close else "当日收盘价缺失或无效")
     return result

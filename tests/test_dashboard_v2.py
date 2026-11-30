@@ -41,9 +41,9 @@ class DashboardV2Test(unittest.TestCase):
         self.assertIn('["http:", "https:"].includes(url.protocol)', self.runtime)
         self.assertNotIn('href="${escapeHtml(row.document_url)}"', self.runtime)
         self.assertIn('safeBadge(asset.advice)', self.runtime)
-        self.assertIn('safeBadge(asset.dividendSafety)', self.runtime)
-        self.assertIn('escapeHtml(assessment.report_period || "数据不足")', self.runtime)
-        self.assertIn('escapeHtml(asset.change || "数据不足")', self.runtime)
+        self.assertIn('detailIssue(asset.dividendYieldIssue)', self.runtime)
+        self.assertIn('escapeHtml(assessment.report_period)', self.runtime)
+        self.assertIn('escapeHtml(asset.dataIssue', self.runtime)
         self.assertIn('safeStatusCard("分红保障", profile.pillars[0])', self.runtime)
 
     def test_style_and_allocation_render_only_in_runtime(self):
@@ -57,7 +57,7 @@ class DashboardV2Test(unittest.TestCase):
         self.assertIn("${escapeHtml(a.name)}", self.html)
         self.assertIn("${escapeHtml(a.code)}", self.html)
         self.assertIn("${escapeHtml(a.date)}", self.html)
-        self.assertIn("${escapeHtml(a.period)}", self.html)
+        self.assertIn("${escapeHtml(reportPeriodLabel(a.period))}", self.html)
         self.assertIn("${escapeHtml(v)}", self.html)
         self.assertIn("`${a.name}${a.code}`.toLowerCase().includes(q)", self.html)
 
@@ -126,15 +126,14 @@ class DashboardV2Test(unittest.TestCase):
         self.assertNotIn("\n            columns=", publisher)
         self.assertIn('select="fiscal_year,report_period,cash_dividend_per_share', publisher)
 
-    def test_stock_three_year_total_return_is_a_server_field_after_price_return(self):
+    def test_stock_list_uses_adjusted_three_year_price_return_without_total_return_column(self):
         publisher = (self.root / "codex/trend_observer/dashboard_versions.py").read_text(encoding="utf-8")
         self.assertIn("record |= stock_three_year_returns(", publisher)
         self.assertIn("dividend_history_current=verified", publisher)
-        self.assertIn('asset.price_return_3y', self.runtime)
-        self.assertIn('asset.total_return_3y', self.runtime)
-        self.assertIn('data-stock-sort="y3Total"', self.html)
+        self.assertIn('asset.return_3y', self.runtime)
         stock_header = self.html.split('<div class="watch-view" id="stock-view">', 1)[1].split('<tbody id="stock-body">', 1)[0]
-        self.assertLess(stock_header.index('data-stock-sort="y3"'), stock_header.index('data-stock-sort="y3Total"'))
+        self.assertIn('data-stock-sort="y3"', stock_header)
+        self.assertNotIn('data-stock-sort="y3Total"', stock_header)
         self.assertNotIn('Math.abs(asset.total_return_3y)', self.runtime)
 
     def test_modal_chart_tooltips_render_in_the_dialog_top_layer(self):
@@ -144,7 +143,7 @@ class DashboardV2Test(unittest.TestCase):
         self.assertIn("bindResearchTooltips", self.runtime)
         self.assertIn('canvas.closest("dialog[open]") || canvas.closest("dialog") || document.body', self.runtime)
         self.assertIn('target.closest("dialog[open]") || target.closest("dialog") || document.body', self.runtime)
-        self.assertIn('window.innerWidth - bounds.width - 8', self.runtime)
+        self.assertIn('owner.right - bounds.width - 8', self.runtime)
         self.assertIn('数据：本地 Mock', self.runtime)
         self.assertIn('z-index:1000', self.html)
 
@@ -213,7 +212,7 @@ class DashboardV2Test(unittest.TestCase):
         self.assertIn("const statusMetric = focusStatuses.has(item.asset.status)", self.runtime)
 
     def test_list_filters_are_multi_select(self):
-        self.assertEqual(self.html.count('class="filter-select"'), 6)
+        self.assertEqual(self.html.count('class="filter-select"'), 4)
         self.assertIn('class="filter-tag"', self.html)
         self.assertIn('function initFilterSelects()', self.html)
         self.assertIn("clear.title='清空筛选'", self.html)

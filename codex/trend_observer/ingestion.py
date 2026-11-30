@@ -20,7 +20,7 @@ from .valuation_sources import fetch_valuation_batch, valuation_source_name
 
 # v2.2 also clears percentiles when the current PE is missing. Rebuild all
 # historical signals on version changes, even when new market rows arrive.
-CALCULATION_VERSION = "trend-v2.3.0"
+CALCULATION_VERSION = "trend-v2.4.0"
 
 
 def _as_date(value: str | date | None) -> date | None:
@@ -331,7 +331,8 @@ class MarketSynchronizer:
                         and not _same_number(row.close, existing_by_date[row.date.date().isoformat()].get("close"))
                         for row in incoming.itertuples(index=False)
                     )
-                    if revised_overlap:
+                    unknown_basis = any(row.get("adjustment_method") != "qfq" for row in existing_records)
+                    if revised_overlap or unknown_basis:
                         try:
                             full = fetch_history(session, asset, start_date=None, expected_date=expected_date)
                             if not history_is_current(completed_history(full, expected_date), expected_date):
@@ -360,6 +361,8 @@ class MarketSynchronizer:
                 raise ValueError(f"行情日期滞后: 应有 {expected_date}，来源最新 {incoming['date'].max().date()}")
             actual_source = incoming.attrs.get("source_provider", asset["provider"])
             adjustment_method = incoming.attrs.get("adjustment_method", "source")
+            if asset["asset_type"] == "股票" and adjustment_method != "qfq":
+                raise ValueError("股票前复权行情不可用，不能用未复权价格生成趋势")
             diagnostics = list(incoming.attrs.get("source_diagnostics", []))
             if raw_error:
                 diagnostics.append(raw_error)
@@ -370,6 +373,13 @@ class MarketSynchronizer:
             if asset["asset_type"] == "股票":
                 raw_by_date = {} if raw_prices is None else dict(zip(raw_prices["date"], raw_prices["close"]))
                 incoming["raw_close"] = incoming["date"].map(raw_by_date)
+                latest = incoming.iloc[-1]
+                raw_latest = raw_by_date.get(latest["date"])
+                if raw_latest is not None and pd.notna(raw_latest) and abs(float(latest["close"]) - float(raw_latest)) > 0.005:
+                    # A vendor may already rebase yesterday for today's ex-date
+                    # while our cutoff is still yesterday. Never publish that
+                    # future-adjusted basis as the completed-session quote.
+                    raise ValueError("前复权基准日价格与当日实际收盘价不一致，复权口径待核对")
                 raw_provider = raw_prices.attrs.get("source_provider", "eastmoney") if raw_prices is not None else None
                 incoming["raw_close_source"] = [
                     raw_provider if pd.notna(raw_by_date.get(day))

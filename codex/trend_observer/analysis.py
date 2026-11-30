@@ -21,23 +21,23 @@ def percentile_last(values):
 
 def add_indicators(frame, *, use_previous_year_close=True):
     data = frame.copy()
-    data["daily_return"] = data["close"] / data["close"].shift(1) - 1
+    data["daily_return"] = (data["close"] / data["close"].shift(1) - 1).where(data["close"].shift(1) > 0)
     years = data["date"].dt.year
     year_end_close = data.groupby(years)["close"].agg(lambda values: values.iloc[-1])
     ytd_base = (years - 1).map(year_end_close) if use_previous_year_close else data.groupby(years)["close"].transform("first")
     data["return_ytd"] = (data["close"] / ytd_base - 1).where(
         np.isfinite(data["close"]) & np.isfinite(ytd_base) & (ytd_base > 0)
     )
-    data["return_1w"] = data["close"] / data["close"].shift(5) - 1
-    data["return_1m"] = data["close"] / data["close"].shift(21) - 1
-    data["return_1y"] = data["close"] / data["close"].shift(252) - 1
-    data["return_3y"] = data["close"] / data["close"].shift(756) - 1
+    data["return_1w"] = (data["close"] / data["close"].shift(5) - 1).where(data["close"].shift(5) > 0)
+    data["return_1m"] = (data["close"] / data["close"].shift(21) - 1).where(data["close"].shift(21) > 0)
+    data["return_1y"] = (data["close"] / data["close"].shift(252) - 1).where(data["close"].shift(252) > 0)
+    data["return_3y"] = (data["close"] / data["close"].shift(756) - 1).where(data["close"].shift(756) > 0)
     for period in [20, 60, 120, 200]:
         data[f"MA{period}"] = data["close"].rolling(period).mean()
-    data["ma20_slope_5d"] = data["MA20"] / data["MA20"].shift(5) - 1
-    data["ma60_slope_10d"] = data["MA60"] / data["MA60"].shift(10) - 1
-    data["ma120_slope_20d"] = data["MA120"] / data["MA120"].shift(20) - 1
-    data["ma200_slope_40d"] = data["MA200"] / data["MA200"].shift(40) - 1
+    data["ma20_slope_5d"] = (data["MA20"] / data["MA20"].shift(5) - 1).where(data["MA20"].shift(5) > 0)
+    data["ma60_slope_10d"] = (data["MA60"] / data["MA60"].shift(10) - 1).where(data["MA60"].shift(10) > 0)
+    data["ma120_slope_20d"] = (data["MA120"] / data["MA120"].shift(20) - 1).where(data["MA120"].shift(20) > 0)
+    data["ma200_slope_40d"] = (data["MA200"] / data["MA200"].shift(40) - 1).where(data["MA200"].shift(40) > 0)
     if "pe_percentile_override" in data:
         data["pe_percentile"] = data["pe_percentile_override"]
     elif data["pe"].notna().sum() >= PE_MIN_PERIODS:
@@ -210,7 +210,7 @@ def build_signals(row):
 
 
 def enrich_history(frame, asset):
-    data = add_indicators(frame, use_previous_year_close=asset["asset_type"] == "指数")
+    data = add_indicators(frame, use_previous_year_close=True)
     required = ["MA20", "MA60", "MA120", "MA200", "ma20_slope_5d", "ma60_slope_10d", "ma120_slope_20d", "ma200_slope_40d"]
     for column in ["short_trend", "mid_trend", "long_trend", "overall_status", "valuation_status", "investment_advice", "signal_tags"]:
         data[column] = ""

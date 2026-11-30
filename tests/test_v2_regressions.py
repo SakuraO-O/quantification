@@ -43,7 +43,7 @@ class RepairStore:
     def history(self, sid):
         return [{"security_id": sid, "trade_date": row.date.date().isoformat(), "open": row.open,
                  "high": row.high, "low": row.low, "close": row.close, "volume": row.volume,
-                 "source": "eastmoney", "adjustment_method": "source", "raw_close": None}
+                 "source": "eastmoney", "adjustment_method": self.incoming.attrs.get("adjustment_method", "source"), "raw_close": None}
                 for row in self.incoming.itertuples(index=False)]
     def valuation_history(self, sid): return []
     def save_market_rows(self, rows): self.saved_market.extend(rows); return rows
@@ -54,6 +54,37 @@ class RepairStore:
 
 
 class V2RegressionTest(unittest.TestCase):
+    def test_stock_qfq_rebased_after_cutoff_cannot_be_published_as_cutoff_price(self):
+        asset = next(item for item in active_assets() if item["asset_type"] == "股票")
+        dates = pd.bdate_range(end="2026-09-11", periods=280)
+        frame = pd.DataFrame({"date":dates, "open":10., "high":10., "low":10., "close":10., "volume":100., "pe":float("nan")})
+        frame.attrs.update(source_provider="eastmoney", adjustment_method="qfq")
+        raw = frame.copy();raw["close"] = 20.
+        store = RepairStore(asset, frame)
+        with patch("codex.trend_observer.ingestion.make_session", return_value=nullcontext(object())), \
+             patch("codex.trend_observer.ingestion.fetch_history", return_value=frame), \
+             patch("codex.trend_observer.ingestion.fetch_unadjusted_stock_history", return_value=raw):
+            result = MarketSynchronizer(store).sync_asset(asset, now=datetime(2026,9,11,18,tzinfo=ZoneInfo("Asia/Shanghai")), force=True)
+        self.assertEqual(result.status, "failed")
+        self.assertIn("复权基准日价格", result.message)
+        self.assertFalse(store.saved_market)
+
+    def test_stock_raw_fallback_cannot_be_saved_as_adjusted_trend(self):
+        asset = next(item for item in active_assets() if item["asset_type"] == "股票")
+        dates = pd.bdate_range(end="2026-09-11", periods=280)
+        frame = pd.DataFrame({"date": dates, "open": 10., "high": 10., "low": 10.,
+                              "close": 10., "volume": 100., "pe": float("nan")})
+        frame.attrs.update(source_provider="tencent", adjustment_method="raw")
+        store = RepairStore(asset, frame)
+        with patch("codex.trend_observer.ingestion.make_session", return_value=nullcontext(object())), \
+             patch("codex.trend_observer.ingestion.fetch_history", return_value=frame), \
+             patch("codex.trend_observer.ingestion.fetch_unadjusted_stock_history", return_value=frame):
+            result = MarketSynchronizer(store).sync_asset(asset, now=datetime(2026, 9, 11, 18, tzinfo=ZoneInfo("Asia/Shanghai")), force=True)
+        self.assertEqual(result.status, "failed")
+        self.assertIn("前复权行情不可用", result.message)
+        self.assertFalse(store.saved_market)
+        self.assertFalse(store.saved_signals)
+
     def test_force_stock_market_sync_backfills_raw_closes(self):
         asset = next(item for item in active_assets() if item["asset_type"] == "股票")
         dates = pd.bdate_range(end="2026-09-11", periods=280)
@@ -62,6 +93,7 @@ class V2RegressionTest(unittest.TestCase):
         frame.attrs["source_provider"] = "eastmoney"
         frame.attrs["adjustment_method"] = "qfq"
         raw = frame.copy()
+        raw.loc[raw.index[:-1], ["open", "high", "low", "close"]] = 20  # 10-for-10 share bonus, qfq stays 10
         store = RepairStore(asset, frame)
         with patch("codex.trend_observer.ingestion.make_session", return_value=nullcontext(object())), \
              patch("codex.trend_observer.ingestion.fetch_history", return_value=frame) as adjusted_fetch, \
@@ -73,6 +105,9 @@ class V2RegressionTest(unittest.TestCase):
         self.assertIsNone(adjusted_fetch.call_args.kwargs["start_date"])
         self.assertIsNone(raw_fetch.call_args.args[2])
         self.assertEqual(store.saved_market[-1]["raw_close"], 10.)
+        self.assertEqual(store.saved_market[-2]["raw_close"], 20.)
+        self.assertEqual(store.saved_signals[-1]["daily_return"], 0)
+        self.assertEqual(store.saved_signals[-1]["ma200"], 10)
         self.assertEqual(store.saved_market[-1]["raw_close_source"], "eastmoney")
 
     def test_force_sync_records_tencent_raw_price_provenance(self):
@@ -295,6 +330,7 @@ class V2RegressionTest(unittest.TestCase):
             "close": range(100, 380), "volume": range(1000, 1280), "pe": [float("nan")] * 280,
         })
         incoming.attrs["source_provider"] = "eastmoney"
+        incoming.attrs["adjustment_method"] = "qfq"
         asset = next(item for item in active_assets() if item["asset_type"] == "股票")
         store = RepairStore(asset, incoming)
         synchronizer = MarketSynchronizer(store)

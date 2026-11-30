@@ -98,7 +98,7 @@ class AnalysisTest(unittest.TestCase):
         self.assertEqual(stock_result.iloc[2].return_ytd, 0)
         self.assertAlmostEqual(stock_result.iloc[3].return_ytd, 0.1)
         stock = {"name": "测试股票", "symbol": "stock", "market": "CN", "asset_type": "股票"}
-        self.assertEqual(enrich_history(frame, stock).iloc[2].return_ytd, 0)
+        self.assertEqual(enrich_history(frame, stock).iloc[2].return_ytd, 0.25)
         frame.loc[1, "close"] = np.nan
         self.assertTrue(np.isnan(add_indicators(frame).iloc[2].return_ytd))
 

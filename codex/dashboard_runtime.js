@@ -79,7 +79,7 @@
       return null;
     }
   };
-  const safeBadge = value => `<span class="badge ${tone(value)}">${escapeHtml(value)}</span>`;
+  const safeBadge = value => value == null || value === "" ? "—" : `<span class="badge ${tone(value)}">${escapeHtml(value)}</span>`;
   const safeTrendBadge = value => ["数据不足","数据预热","估值数据缺失",null,""].includes(value)
     ? `<span class="muted" title="${escapeHtml(value || "数据不足")}">-</span>` : safeBadge(value);
   const safeStatusCard = (label, value) => `<div class="pillar-card"><small>${escapeHtml(label)}</small>${safeBadge(value)}</div>`;
@@ -133,7 +133,6 @@
     const fallback = (type === "index" ? indices : stocks).find(item => item.name === asset.name) || {};
     const assessment = asset.fundamental_assessment || {};
     const delayed = asset.data_status === "delayed";
-    const blankDecimal = { toFixed: () => "—", valueOf: () => Number.NaN };
     // API payload is authoritative: missing fields must not inherit fabricated Mock values.
     const currentNumber = value => delayed ? null : numberOr(value);
     const currentText = (value, unavailable = "数据延迟") => delayed ? unavailable : value || "数据不足";
@@ -150,32 +149,36 @@
       pe: currentNumber(asset.pe),
       pep: delayed ? null : numberOr(asset.pe_percentile),
       value: currentText(asset.valuation_status),
-      advice: currentText(asset.investment_advice, "暂不判断"),
-      status: currentText(asset.overall_status),
-      short: currentText(asset.short_trend),
-      mid: currentText(asset.mid_trend),
-      long: currentText(asset.long_trend),
+      advice: delayed && type === "stock" ? null : currentText(asset.investment_advice, "暂不判断"),
+      status: delayed && type === "stock" ? null : currentText(asset.overall_status),
+      short: delayed && type === "stock" ? null : currentText(asset.short_trend),
+      mid: delayed && type === "stock" ? null : currentText(asset.mid_trend),
+      long: delayed && type === "stock" ? null : currentText(asset.long_trend),
       ytd: delayed ? null : returnPercent(asset.return_ytd),
       w: delayed ? null : returnPercent(asset.return_1w),
       m: delayed ? null : returnPercent(asset.return_1m),
       y: delayed ? null : returnPercent(asset.return_1y),
-      y3: delayed ? null : returnPercent(type === "stock" ? asset.price_return_3y : asset.return_3y),
+      y3: delayed ? null : returnPercent(asset.return_3y),
       y3Total: delayed ? null : returnPercent(asset.total_return_3y),
       totalReturnStatus: escapeHtml(delayed ? "数据延迟" : asset.total_return_3y_status || "数据不足"),
       ma120: currentNumber(asset.ma120),
       ma200: currentNumber(asset.ma200),
       s120: delayed ? null : returnPercent(asset.ma120_slope_20d),
       s200: delayed ? null : returnPercent(asset.ma200_slope_40d),
-      div: numberOr(asset.last_year_dividend) ?? blankDecimal,
-      yield: delayed ? blankDecimal : (numberOr(asset.dividend_yield) ?? blankDecimal),
+      div: numberOr(asset.last_year_dividend),
+      yield: delayed ? null : numberOr(asset.dividend_yield),
       dividendFiscalYear: asset.dividend_fiscal_year || null,
+      dividendReferenceIssue: asset.dividend_reference_issue || null,
       implementedDividend: asset.implemented_dividend_per_share, approvedDividend: asset.approved_dividend_per_share,
       dividendYieldStatus: asset.dividend_yield_status || "数据不足",
       dividendYieldIssue: asset.dividend_yield_issue || null,
       dividendScopeStatus: asset.dividend_scope_status || "",
       dividendSafety: assessment.dividend_safety_status || asset.dividend_safety_status || "数据不足",
       fund: assessment.fundamental_status || asset.fundamental_status || "数据不足",
-      period: assessment.report_period || "数据不足",
+      period: asset.latest_financial_report_period || null,
+      reportIssue: asset.latest_financial_report_issue || null,
+      priceAdjustment: asset.price_adjustment || null,
+      priceBasisDate: asset.price_basis_date || asset.last_valid_trade_date || asset.trade_date,
       announce: asset.latest_announcement_date || "数据不足",
       template: templateAlias(asset.industry_template) || fallback.template,
       sourceTemplate: asset.industry_template,
@@ -788,71 +791,55 @@
     }
   });
 
+  const chartRanges = [[3,"近3个月"],[6,"近6个月"],[12,"近1年"],[36,"近3年"],[60,"近5年"]];
+  const chartMAs = [["ma20","MA20","#75a7d8"],["ma60","MA60","#8fc4b5"],["ma120","MA120","#b09bc9"],["ma200","MA200","#d7a68f"]];
+  const chartBands = [["short","短期"],["mid","中期"],["long","长期"]];
+  const reportLabel = reportPeriodLabel;
+  function detailIssue(text) { return text ? `<small class="detail-issue">${escapeHtml(text)}</small>` : ""; }
+  function detailMetric(label, value, related = "", issue = "") {
+    return `<div class="metric-card"><small>${label}</small><div class="detail-value-row"><b>${value}</b>${related}</div>${detailIssue(issue)}</div>`;
+  }
+  function priceChartMarkup(asset, type) {
+    const chip = (key,value,label,active) => `<button class="chart-chip ${active ? "active" : ""}" data-${key}="${value}" aria-pressed="${active}">${label}</button>`;
+    const priceLabel = type === "stock" ? "收盘（前复权）" : "收盘";
+    return `<div class="chart-box"><div class="chart-title"><h4>价格与趋势</h4><small>${type === "stock" ? (asset.priceAdjustment === "qfq" ? `前复权 · 基准日 ${escapeHtml(asset.priceBasisDate || asset.lastValidDate || asset.date)}` : "前复权口径待核对") : ""}</small></div>
+      ${asset.dataStatus === "delayed" ? `<p class="detail-warning">最后有效行情 ${escapeHtml(asset.lastValidDate || "—")}：${escapeHtml(asset.dataIssue || "行情延迟")}；当前字段留空，历史仍可查看。</p>` : ""}
+      <div class="chart-control-bar"><div class="chart-controls"><span class="control-label">时间范围</span>${chartRanges.map(([v,l])=>chip("range",v,l,detailRange===v)).join("")}</div><div class="chart-control-right"><div class="chart-controls"><span class="control-label">均线</span>${chartMAs.map(([v,l])=>chip("ma",v,l,selectedMAs.has(v))).join("")}</div><div class="chart-controls"><span class="control-label">趋势带</span>${chartBands.map(([v,l])=>chip("trend-band",v,l,selectedTrendBands.has(v))).join("")}</div></div></div>
+      <div class="detail-legends"><div class="chart-legend"><span><i style="background:#172b3a"></i>${priceLabel}</span>${chartMAs.filter(([key])=>selectedMAs.has(key)).map(([,label,color])=>`<span><i style="background:${color}"></i>${label}</span>`).join("")}</div><div class="trend-key">${[["上升","#9fcfb7"],["修复","#aebfe2"],["转弱","#e2c891"],["下跌","#e4aaa7"],["震荡","#cfd5da"]].map(([label,color])=>`<span><i style="background:${color}"></i>${label}</span>`).join("")}</div></div>
+      <canvas id="price-chart"></canvas><p class="data-note" id="history-count"></p></div>`;
+  }
   window.stockDetail = function stockDetailFromApi(asset) {
-    const ranges = [[3,"近3个月"],[6,"近6个月"],[12,"近1年"],[36,"近3年"],[60,"近5年"]];
-    const movingAverages = [["ma20","MA20"],["ma60","MA60"],["ma120","MA120"],["ma200","MA200"]];
-    const trends = [["short","短期"],["mid","中期"],["long","长期"]];
-    const yieldText = asset.yield != null && Number.isFinite(Number(asset.yield))
-      ? `${Number(asset.yield).toFixed(2)}%` : escapeHtml(asset.dividendYieldStatus || "数据不足");
-    const dividendText = asset.div != null && Number.isFinite(Number(asset.div))
-      ? `${dividendAmount(asset.div)} 元/股` : "—";
-    const pricePane = `<div class="modal-pane active" id="pane-price"><div class="chart-box"><div class="chart-title"><h4>价格与趋势</h4><small>趋势带默认仅展示长期</small></div><div class="chart-control-bar"><div class="chart-controls"><span class="control-label">时间范围</span>${ranges.map(([value, label]) => `<button class="chart-chip ${detailRange === value ? "active" : ""}" data-range="${value}">${label}</button>`).join("")}</div><div class="chart-controls"><span class="control-label">均线</span>${movingAverages.map(([value, label]) => `<button class="chart-chip ${selectedMAs.has(value) ? "active" : ""}" data-ma="${value}">${label}</button>`).join("")}<span class="control-label">趋势带</span>${trends.map(([value, label]) => `<button class="chart-chip ${selectedTrendBands.has(value) ? "active" : ""}" data-trend-band="${value}">${label}</button>`).join("")}</div></div><div class="chart-legend-row"><div class="chart-legend"><span><i style="background:#172b3a"></i>收盘</span><span><i style="background:#75a7d8"></i>MA20</span><span><i style="background:#8fc4b5"></i>MA60</span><span><i style="background:#b09bc9"></i>MA120</span><span><i style="background:#d7a68f"></i>MA200</span></div><div class="trend-key"><span><i style="background:#9fcfb7"></i>上升</span><span><i style="background:#aebfe2"></i>修复</span><span><i style="background:#e2c891"></i>转弱</span><span><i style="background:#e4aaa7"></i>下跌</span><span><i style="background:#cfd5da"></i>震荡</span></div></div><canvas id="price-chart"></canvas></div></div>`;
-    const assessment = asset.assessment || {};
-    const sourceRows = Array.isArray(asset.sources) ? asset.sources : [];
-    const sourceList = sourceRows.length
-      ? `<ul class="research-evidence">${sourceRows.slice(0, 12).map(row => {
-          const href = safeExternalHref(row.document_url);
-          const title = escapeHtml(row.title || row.source_record_id);
-          return `<li>${href ? `<a href="${href}" target="_blank" rel="noopener noreferrer">${title}</a>` : title} · ${escapeHtml(row.announcement_date)}</li>`;
-        }).join("")}</ul>`
-      : '<div class="data-missing">暂无已保存的结构化来源元数据。</div>';
-    const canViewFundamentals = runtimeState.permissions.has("view_fundamentals");
-    const fundamentals = canViewFundamentals
-      ? `<button class="modal-tab" data-pane="annual">基本面—年度</button><button class="modal-tab" data-pane="quarter">基本面—季度</button><button class="modal-tab" data-pane="source">数据说明</button>`
-      : "";
-    const fundamentalPanes = canViewFundamentals
-      ? `<div class="modal-pane" id="pane-annual">${annualResearch(asset)}</div><div class="modal-pane" id="pane-quarter">${window.TrendQuarterly.pane(asset.quarterly)}</div><div class="modal-pane" id="pane-source"><div class="chart-box"><p>行情数据截至：${escapeHtml(asset.lastValidDate || asset.date)}</p><p>最新报告期：${escapeHtml(assessment.report_period || "数据不足")}</p><p>数据来源与追溯：</p>${sourceList}<p class="research-source">仅展示来源链接、公告编号、哈希及结构化字段；不保存原始公告、财报文件或接口响应全文。</p></div></div>`
-      : "";
+    const year = escapeHtml(asset.dividendFiscalYear || "—");
+    const yieldValue = numberOr(asset.yield);
+    const missing = asset.dataStatus === "delayed" ? asset.dataIssue || "行情延迟" : "";
     const overview = [
-      metric("趋势建议", safeBadge(asset.advice)),
-      metric("综合状态", safeTrendBadge(asset.status)),
-      metric("股息率", yieldText),
-      metric("分红保障", safeBadge(asset.dividendSafety)),
-      metric("基本面状态", safeBadge(asset.fund)),
-      metric("最新报告期", escapeHtml(assessment.report_period || "数据不足")),
-      metric(`上一报告年度（${escapeHtml(asset.dividendFiscalYear || "—")}）每股分红`, dividendText),
-      metric("分红构成", `已实施 ${dividendAmount(asset.implementedDividend)} 元/股 · 已批准未实施 ${dividendAmount(asset.approvedDividend)} 元/股 · ${escapeHtml(asset.dividendScopeStatus || "")}`),
-      metric("主要变化", escapeHtml(asset.change || "数据不足"))
-    ].join("");
-    return `<div class="overview-grid">${overview}</div><div class="modal-tabs"><button class="modal-tab active" data-pane="price">价格与趋势</button>${fundamentals}</div>${pricePane}${fundamentalPanes}`;
+      detailMetric("趋势建议", safeBadge(asset.advice), "", missing),
+      detailMetric("综合状态", safeTrendBadge(asset.status), "", missing),
+      detailMetric("股息率", yieldValue === null ? "—" : yieldValue.toFixed(2)+"%", `<span class="detail-meta">${year}年度</span>`, yieldValue === null ? asset.dividendYieldIssue || missing || "分红数据不足" : ""),
+      detailMetric("最新财报报告期", escapeHtml(reportLabel(asset.period)), "", asset.reportIssue || (asset.period ? "" : "尚无已入库定期报告"))
+    ];
+    overview.push(`<div class="metric-card dividend-card"><small>${year}年每股分红</small><div class="dividend-line"><span>已实施</span><strong>${dividendAmount(asset.implementedDividend)} <small>元/股</small></strong></div><div class="dividend-line"><span>已批准未实施</span><strong>${dividendAmount(asset.approvedDividend)} <small>元/股</small></strong></div>${detailIssue(asset.dividendYieldIssue)}${detailIssue(asset.dividendReferenceIssue)}</div>`);
+    const sourceRows = Array.isArray(asset.sources) ? asset.sources : [];
+    const sourceList = sourceRows.map(row => {
+      const href = safeExternalHref(row.document_url), title = escapeHtml(row.title || row.source_record_id);
+      return `<li>${href ? `<a href="${href}" target="_blank" rel="noopener noreferrer">${title}</a>` : title} · ${escapeHtml(row.announcement_date)}</li>`;
+    }).join("");
+    return `<div class="detail-fixed"><div class="overview-grid stock-overview">${overview.join("")}</div><div class="modal-tabs"><button class="modal-tab active" data-pane="price">价格与趋势</button><button class="modal-tab" data-pane="annual">基本面—年度</button><button class="modal-tab" data-pane="quarter">基本面—季度</button><button class="modal-tab" data-pane="source">数据说明</button></div></div>
+      <div class="detail-scroll"><div class="modal-pane active" id="pane-price">${priceChartMarkup(asset,"stock")}</div><div class="modal-pane" id="pane-annual">${annualResearch(asset)}</div><div class="modal-pane" id="pane-quarter">${window.TrendQuarterly.pane(asset.quarterly)}</div><div class="modal-pane" id="pane-source"><div class="chart-box"><p>行情数据截至：${escapeHtml(asset.lastValidDate || asset.date)}</p><p>最新财报报告期：${escapeHtml(reportLabel(asset.period))}</p><p>分红参考年度：${year}</p><p>价格口径：前复权 · 基准日 ${escapeHtml(asset.priceBasisDate || asset.lastValidDate || asset.date)}</p><ul>${sourceList}</ul></div></div></div>`;
   };
 
-  // Index-detail rendering belongs to the runtime.  The former inline shell
-  // implementation was removed, so wrapping a global `indexDetail` here made
-  // the entire runtime fail before it could load the authenticated overview.
   window.indexDetail = function indexDetailFromApi(asset) {
-    const ranges = [[3,"近3个月"],[6,"近6个月"],[12,"近1年"],[36,"近3年"],[60,"近5年"]];
-    const movingAverages = [["ma20","MA20"],["ma60","MA60"],["ma120","MA120"],["ma200","MA200"]];
-    const trends = [["short","短期"],["mid","中期"],["long","长期"]];
-    const percentile = numberOr(asset.pep);
-    const peSummary = percentile === null
-      ? "估值数据不足"
-      : `${num(numberOr(asset.pe))} / ${percentile.toFixed(2)}% · ${escapeHtml(asset.value)}`;
-    const dataNote = runtimeState.source === "api"
-      ? `行情日期：${escapeHtml(asset.lastValidDate || asset.date)}；PE 历史窗口为近10年或实际有效历史区间。`
-      : `行情日期：${escapeHtml(asset.date)}；当前为本地 Mock 预览。`;
-    const pricePane = `<div class="chart-box"><div class="chart-title"><h4>价格与趋势</h4><small>趋势带默认仅展示长期</small></div><div class="chart-control-bar"><div class="chart-controls"><span class="control-label">时间范围</span>${ranges.map(([value, label]) => `<button class="chart-chip ${detailRange === value ? "active" : ""}" data-range="${value}">${label}</button>`).join("")}</div><div class="chart-controls"><span class="control-label">均线</span>${movingAverages.map(([value, label]) => `<button class="chart-chip ${selectedMAs.has(value) ? "active" : ""}" data-ma="${value}">${label}</button>`).join("")}<span class="control-label">趋势带</span>${trends.map(([value, label]) => `<button class="chart-chip ${selectedTrendBands.has(value) ? "active" : ""}" data-trend-band="${value}">${label}</button>`).join("")}</div></div><div class="chart-legend-row"><div class="chart-legend"><span><i style="background:#172b3a"></i>收盘</span><span><i style="background:#75a7d8"></i>MA20</span><span><i style="background:#8fc4b5"></i>MA60</span><span><i style="background:#b09bc9"></i>MA120</span><span><i style="background:#d7a68f"></i>MA200</span></div><div class="trend-key"><span><i style="background:#9fcfb7"></i>上升</span><span><i style="background:#aebfe2"></i>修复</span><span><i style="background:#e2c891"></i>转弱</span><span><i style="background:#e4aaa7"></i>下跌</span><span><i style="background:#cfd5da"></i>震荡</span></div></div><canvas id="price-chart"></canvas></div>`;
-    const detail = runtimeState.histories.get(asset.code);
-    const peRows = detail && Array.isArray(detail.pe_history)
-      ? detail.pe_history.filter(row => numberOr(row.pe) !== null && Number(row.pe) > 0) : [];
-    const lastPe = peRows.at(-1);
-    const peDate = String(lastPe?.trade_date || "").slice(0, 10);
-    const marketDate = String(asset.lastValidDate || asset.date || "").slice(0, 10);
-    const peCaption = lastPe
-      ? `最近 PE ${num(numberOr(lastPe.pe))}（${escapeHtml(peDate)}）${numberOr(lastPe.pe_percentile) === null ? "" : ` · 百分位 ${num(numberOr(lastPe.pe_percentile))}%`}${peDate < marketDate ? " · PE 尚未更新至行情日" : ""}`
-      : runtimeState.source === "api" ? "暂无历史 PE 数据" : "本地 Mock 数据";
-    const pePane = `<div class="chart-box"><div class="chart-title"><h4>PE 与百分位历史</h4><small>${peCaption}</small></div><canvas class="pe-canvas" id="pe-chart"></canvas><div class="chart-legend"><span>PE（左轴）</span><span>PE 百分位（右轴）</span></div></div>`;
-    return `<div class="overview-grid">${metric("投资建议", safeBadge(asset.advice))}${metric("综合状态", safeTrendBadge(asset.status))}${metric("短期趋势", safeTrendBadge(asset.short))}${metric("中期趋势", safeTrendBadge(asset.mid))}${metric("长期趋势", safeTrendBadge(asset.long))}${metric("PE / PE百分位", peSummary)}${metric("MA120 / MA200", `${num(numberOr(asset.ma120))} / ${num(numberOr(asset.ma200))}`)}${metric("斜率", `MA120 ${pct(numberOr(asset.s120))} · MA200 ${pct(numberOr(asset.s200))}`)}</div><div class="reason"><b>判断依据：</b>${escapeHtml(asset.long || "数据不足")}；${escapeHtml(asset.mid || "数据不足")}；当前投资建议为“${escapeHtml(asset.advice || "数据不足")}”。</div>${pricePane}${pePane}<p class="data-note">${dataNote}</p>`;
+    const detail = hasLoadedDetailRange(asset) ? runtimeState.histories.get(asset.code) : null;
+    const rows = detail?.pe_history || [], last = rows.at(-1);
+    const waiting = runtimeState.source === "api" && isDetailLoading(asset);
+    const lastCaption = waiting ? "正在加载…" : last ? `最近 PE ${num(numberOr(last.pe))} · ${escapeHtml(last.trade_date)}${numberOr(last.pe_percentile) === null ? "" : ` · 百分位 ${num(numberOr(last.pe_percentile))}%`}${last.trade_date < (asset.lastValidDate || asset.date) ? " · PE 尚未更新至行情日" : ""}` : runtimeState.source === "api" ? "暂无历史 PE 数据" : "本地 Mock";
+    return `<div class="overview-grid index-overview">${[
+      detailMetric("投资建议",safeBadge(asset.advice)),detailMetric("综合状态",safeTrendBadge(asset.status)),
+      detailMetric("短期趋势",safeTrendBadge(asset.short)),detailMetric("中期趋势",safeTrendBadge(asset.mid)),detailMetric("长期趋势",safeTrendBadge(asset.long)),
+      detailMetric("PE",num(numberOr(asset.pe)), "", numberOr(asset.pe)===null?"当期 PE 缺失，历史仍可查看":""),detailMetric("PE百分位",numberOr(asset.pep)===null?"—":num(numberOr(asset.pep))+"%",numberOr(asset.pep)===null?"":safeTrendBadge(asset.value),numberOr(asset.pep)===null?"估值数据不足":""),
+      detailMetric("MA120",num(numberOr(asset.ma120)),`<span class="detail-meta">二十日斜率 <strong>${pct(numberOr(asset.s120))}</strong></span>`),
+      detailMetric("MA200",num(numberOr(asset.ma200)),`<span class="detail-meta">四十日斜率 <strong>${pct(numberOr(asset.s200))}</strong></span>`)
+    ].join("")}</div>${priceChartMarkup(asset,"index")}<div class="chart-box"><div class="chart-title"><h4>PE 与百分位历史</h4><small>${lastCaption}</small></div><div class="chart-legend"><span>PE（左轴）</span><span>PE 百分位（右轴）</span></div><canvas class="pe-canvas" id="pe-chart"></canvas></div>`;
   };
 
   async function apiFetch(path) {
@@ -905,7 +892,7 @@
       asset.assessment = detail.fundamental_assessment;
       asset.dividendSafety = detail.fundamental_assessment.dividend_safety_status || asset.dividendSafety;
       asset.fund = detail.fundamental_assessment.fundamental_status || asset.fund;
-      asset.period = detail.fundamental_assessment.report_period || asset.period;
+      // Assessment periods never replace the latest disclosed report period.
       asset.change = detail.fundamental_assessment.main_risk || asset.change;
     }
     asset.financialFacts = detail.financial_facts || [];
@@ -972,7 +959,7 @@
       return;
     }
     const currentMetric = document.querySelector("[data-quarter-metric].active")?.dataset.quarterMetric || asset.quarterMetric || "net_profit";
-    const body = document.querySelector("#detail-content");
+    const body = document.querySelector("#detail-content .detail-scroll") || document.querySelector("#detail-content");
     const scrollTop = body.scrollTop;
     const quarterScroll = document.querySelector(".quarter-table-scroll")?.scrollLeft || 0;
     const template = document.createElement("div");
@@ -995,18 +982,27 @@
     if (table) table.scrollLeft = quarterScroll;
   }
   function requestDetailSection(asset, type, section, generation) {
-    return loadAssetDetail(asset, detailRange, section).then(() => {
-      if (generation === detailGeneration && document.querySelector("#detail-modal").open) {
+    const requestedMonths = detailRange;
+    const stillCurrent = () => generation === detailGeneration && document.querySelector("#detail-modal").open
+      && (section !== "history" || requestedMonths === detailRange);
+    return loadAssetDetail(asset, requestedMonths, section).then(() => {
+      if (stillCurrent()) {
         refreshDetailSection(asset, type, section);
       }
     }).catch(error => {
-      if (generation !== detailGeneration || !document.querySelector("#detail-modal").open) return;
+      if (!stillCurrent()) return;
       if (section === "history") {
-        drawUnavailableChart(document.querySelector("#price-chart"), "价格历史加载失败");
+        drawUnavailableChart(document.querySelector("#price-chart"), "历史行情加载失败");
+        if (type === "index") drawUnavailableChart(document.querySelector("#pe-chart"), "历史数据加载失败");
+        const basisChanged = error.message === "history_basis_changed";
+        const message = basisChanged ? "历史价格口径已更新，请刷新看板后重试。" : error.message === "stock_adjustment_not_ready" ? "股票前复权历史尚未完成重算，暂不展示趋势图。" : "历史行情加载失败，可以重新加载；基本面仍可独立查看。";
+        const count = document.querySelector("#history-count");
+        if (count) count.textContent = message;
         if (!document.querySelector('[data-detail-retry="history"]')) {
           const button = document.createElement("button");
           button.dataset.detailRetry = "history";
-          button.textContent = "重试价格历史";
+          if (basisChanged) button.dataset.detailRefresh = "true";
+          button.textContent = basisChanged ? "刷新看板" : "重新加载";
           document.querySelector("#price-chart")?.before(button);
         }
       }
@@ -1017,9 +1013,16 @@
     });
   }
   openDetail = function openDetailWithApi(type, index) {
+    document.querySelector("#dashboard-chart-tooltip")?.remove();
     const wasOpen = document.querySelector("#detail-modal").open;
     const pane = wasOpen && type === "stock" && detailType === "stock"
       ? document.querySelector(".modal-tab.active")?.dataset.pane : "price";
+    const quarterMetric = wasOpen && type === "stock" && detailType === "stock"
+      ? document.querySelector("[data-quarter-metric].active")?.dataset.quarterMetric : null;
+    if (quarterMetric && stocks[Number(index)]) stocks[Number(index)].quarterMetric = quarterMetric;
+    const dialog = document.querySelector("#detail-modal");
+    dialog.classList.toggle("detail-stock", type === "stock");
+    dialog.classList.toggle("detail-index", type === "index");
     originalOpenDetail(type, index);
     if (pane && pane !== "price") {
       document.querySelectorAll(".modal-tab").forEach(tab => tab.classList.toggle("active", tab.dataset.pane === pane));
@@ -1037,10 +1040,13 @@
     }
     requestDetailSection(asset, type, "history", generation);
   };
-  document.querySelector("#detail-modal").addEventListener("close", () => { detailGeneration += 1; });
+  document.querySelector("#detail-modal").addEventListener("close", () => { detailGeneration += 1; document.querySelector("#dashboard-chart-tooltip")?.remove(); });
+  document.querySelector("#detail-modal").addEventListener("scroll", () => document.querySelector("#dashboard-chart-tooltip")?.remove(), true);
+  window.addEventListener("resize", () => {document.querySelector("#dashboard-chart-tooltip")?.remove();redrawActivePriceChart();});
   document.addEventListener("click", event => {
     const retry = event.target.closest("[data-detail-retry]");
     if (!retry) return;
+    if (retry.dataset.detailRefresh === "true") { retry.disabled = true; loadOverview(); return; }
     const asset = (detailType === "index" ? indices : stocks)[detailIndex];
     if (retry.dataset.detailRetry === "fundamentals") {
       document.querySelectorAll("#pane-annual, #pane-quarter, #pane-source").forEach(pane => {
@@ -1050,17 +1056,35 @@
     requestDetailSection(asset, detailType, retry.dataset.detailRetry, detailGeneration);
   });
 
+  function drawDateTicks(c, rows, left, right, height) {
+    if (!rows.length) return;
+    const count = Math.min(rows.length,Math.max(2,Math.min(10,Math.floor((right-left)/(c.measureText("2026-11-27").width+38))+1)));
+    for(let tick=0;tick<count;tick++) {
+      const i=Math.round(tick*(rows.length-1)/Math.max(count-1,1));
+      c.textAlign=tick===0?"left":tick===count-1?"right":"center";
+      c.fillText(rows[i].trade_date,left+i*(right-left)/Math.max(rows.length-1,1),height-8);
+    }
+  }
+
+  function syncPriceLegend() {
+    const legend = document.querySelector(".detail-legends .chart-legend");
+    if (legend) legend.innerHTML = `<span><i style="background:#172b3a"></i>收盘${detailType === "stock" ? "（前复权）" : ""}</span>` + chartMAs.filter(([key])=>selectedMAs.has(key)).map(([,label,color])=>`<span><i style="background:${color}"></i>${label}</span>`).join("");
+    document.querySelectorAll("[data-ma],[data-trend-band]").forEach(button => button.setAttribute("aria-pressed", String(button.hasAttribute("data-ma") ? selectedMAs.has(button.dataset.ma) : selectedTrendBands.has(button.dataset.trendBand))));
+  }
   const mockDrawPriceChart = drawPriceChart;
   drawPriceChart = function drawApiPriceChart(asset, type) {
+    syncPriceLegend();
     const detail = hasLoadedDetailRange(asset) ? runtimeState.histories.get(asset.code) : null;
     const historyRows = detail && Array.isArray(detail.history) ? detail.history : [];
     const canvas = document.querySelector("#price-chart");
     if (!canvas) return;
+    const historyCount = document.querySelector("#history-count");
+    if (historyCount) historyCount.textContent = runtimeState.source === "api" && isDetailLoading(asset) ? "正在加载历史数据…" : `已加载 ${historyRows.length} 条历史行情。${runtimeState.source !== "api" ? "本地 Mock" : ""}`;
     if (historyRows.length < 2) {
       if (runtimeState.source === "api") {
         return isDetailLoading(asset)
           ? drawLoadingChart(canvas, "正在加载")
-          : drawUnavailableChart(canvas, "暂无可用的真实价格历史数据");
+          : drawUnavailableChart(canvas, "暂无历史行情数据");
       }
       mockDrawPriceChart(asset, type);
       bindChartTooltip(canvas, [], () => [
@@ -1076,6 +1100,8 @@
     canvas.width = w * dpr; canvas.height = h * dpr;
     const c = canvas.getContext("2d"); c.scale(dpr, dpr); c.clearRect(0, 0, w, h);
     const rows = historyRows.filter(row => numberOr(row.close) !== null);
+    const count = document.querySelector("#history-count");
+    if (count) count.textContent = `已加载 ${historyRows.length} 条历史行情。${runtimeState.source === "api" ? "" : "本地 Mock"}`;
     if (rows.length < 2) return drawUnavailableChart(canvas, "暂无可用的真实收盘价数据");
     const left = 60, right = w - 14;
     const lanes = [
@@ -1086,7 +1112,8 @@
     const top = lanes.length ? lanes.length * 16 + 16 : 18, bottom = h - 36;
     const keys = {ma20:"#75a7d8",ma60:"#8fc4b5",ma120:"#b09bc9",ma200:"#d7a68f"};
     const values = rows.flatMap(row => [numberOr(row.close), ...[...selectedMAs].map(key => numberOr(row[key]))]).filter(value => value !== null);
-    const min = Math.min(...values) * .98, max = Math.max(...values) * 1.02;
+    const pad = Math.max((Math.max(...values)-Math.min(...values))*.05,.01);
+    const min = Math.min(...values)-pad, max = Math.max(...values)+pad;
     const x = i => left + i * (right-left) / Math.max(rows.length-1, 1);
     const y = value => top + (max-value) * (bottom-top) / Math.max(max-min, 1e-9);
     const stateColor = state => /上升|强势/.test(state || "") ? "#9fcfb7" : /修复/.test(state || "") ? "#aebfe2" : /转弱/.test(state || "") ? "#e2c891" : /下跌/.test(state || "") ? "#e4aaa7" : "#cfd5da";
@@ -1094,25 +1121,25 @@
     lanes.forEach((lane, laneIndex) => {
       const laneTop = 6 + laneIndex * 16, segmentWidth = (right - left) / rows.length;
       c.fillStyle="#687684"; c.fillText(lane.label, 6, laneTop + 9);
-      rows.forEach((row, index) => { c.fillStyle = stateColor(row[lane.value]); c.fillRect(left + index * segmentWidth, laneTop, Math.max(1, segmentWidth), 10); });
+      rows.forEach((row, index) => { if (!row[lane.value] || ["数据不足","数据预热"].includes(row[lane.value])) return; c.fillStyle = stateColor(row[lane.value]); c.fillRect(left + index * segmentWidth, laneTop, Math.max(1, segmentWidth), 10); });
     });
     c.strokeStyle="#e5eaee"; c.lineWidth=1;
-    for(let i=0;i<5;i++){const gy=top+i*(bottom-top)/4;c.beginPath();c.moveTo(left,gy);c.lineTo(right,gy);c.stroke();}
+    for(let i=0;i<5;i++){const gy=top+i*(bottom-top)/4;c.beginPath();c.moveTo(left,gy);c.lineTo(right,gy);c.stroke();c.fillStyle="#687684";c.textAlign="right";c.fillText(num(max-i*(max-min)/4),left-8,gy+3);}
+    c.textAlign="left";
     const stroke = (key,color,width) => {
       c.strokeStyle=color;c.lineWidth=width;c.beginPath();let started=false;
-      rows.forEach((row,i)=>{const value=key==="close"?numberOr(row.close):numberOr(row[key]);if(value===null)return;if(started)c.lineTo(x(i),y(value));else{c.moveTo(x(i),y(value));started=true;}});
+      rows.forEach((row,i)=>{const value=key==="close"?numberOr(row.close):numberOr(row[key]);if(value===null){started=false;return;}if(started)c.lineTo(x(i),y(value));else{c.moveTo(x(i),y(value));started=true;}});
       c.stroke();
     };
     stroke("close","#172b3a",2); selectedMAs.forEach(key=>stroke(key,keys[key],1.5));
     c.fillStyle="#687684";c.font="10px sans-serif";
-    c.textAlign="left";c.fillText(rows[0].trade_date,left,h-8);
-    c.textAlign="right";c.fillText(rows[rows.length-1].trade_date,right,h-8);
+    drawDateTicks(c, rows, left, right, h);
     c.textAlign="left";
     bindChartTooltip(canvas, rows, event => {
       const rect = canvas.getBoundingClientRect();
       const index = Math.max(0, Math.min(rows.length - 1, Math.round((event.clientX - rect.left - left) / Math.max(right - left, 1) * (rows.length - 1))));
       const row = rows[index];
-      const lines = [`日期：${row.trade_date}`, `收盘：${num(numberOr(row.close))}`];
+      const lines = [`日期：${row.trade_date}`, `收盘${type === "stock" ? "（前复权）" : ""}：${num(numberOr(row.close))}`];
       [...selectedMAs].forEach(key => lines.push(`${key.toUpperCase()}：${num(numberOr(row[key]))}`));
       lanes.forEach(lane => lines.push(`${lane.label}趋势：${row[lane.value] || "—"}`));
       return lines;
@@ -1144,7 +1171,8 @@
     const dpr=window.devicePixelRatio||1,w=canvas.clientWidth,h=canvas.clientHeight;
     canvas.width=w*dpr;canvas.height=h*dpr;const c=canvas.getContext("2d");c.scale(dpr,dpr);c.clearRect(0,0,w,h);
     const left=48,right=w-43,top=14,bottom=h-32;
-    const firstDate=new Date(rows[0].trade_date).getTime(),lastDate=new Date(rows.at(-1).trade_date).getTime();
+    const domain=detail?.history || rows;
+    const firstDate=new Date(domain[0]?.trade_date || rows[0].trade_date).getTime(),lastDate=new Date(asset.lastValidDate || asset.date || rows.at(-1).trade_date).getTime();
     const x=row=>left+(new Date(row.trade_date).getTime()-firstDate)/Math.max(lastDate-firstDate,86400000)*(right-left);
     const peValues=rows.map(row=>Number(row.pe)),min=Math.min(...peValues),max=Math.max(...peValues);
     const padding=Math.max((max-min)*0.1,max*0.02,0.1),low=Math.max(0,min-padding),high=max+padding;
@@ -1152,11 +1180,11 @@
     const percentileY=value=>top+(100-value)/100*(bottom-top);
     c.strokeStyle="#e1e7eb";c.lineWidth=1;c.fillStyle="#687684";c.font="10px sans-serif";
     for(let i=0;i<=4;i++){const y=top+i*(bottom-top)/4;c.beginPath();c.moveTo(left,y);c.lineTo(right,y);c.stroke();c.textAlign="left";c.fillText((high-(high-low)*i/4).toFixed(1),3,y+3);c.textAlign="right";c.fillText(`${100-i*25}%`,w-2,y+3);}
-    const stroke=(points,y,color)=>{c.strokeStyle=color;c.lineWidth=2;c.beginPath();points.forEach((row,i)=>i?c.lineTo(x(row),y(row)):c.moveTo(x(row),y(row)));if(points.length>1)c.stroke();else if(points.length){c.fillStyle=color;c.beginPath();c.arc(x(points[0]),y(points[0]),4,0,Math.PI*2);c.fill();}};
+    const stroke=(points,y,color)=>{c.strokeStyle=color;c.lineWidth=2;c.beginPath();let started=false;points.forEach(row=>{const value=y(row);if(!Number.isFinite(value)){started=false;return;}if(started)c.lineTo(x(row),value);else c.moveTo(x(row),value);started=true;});if(points.length>1)c.stroke();else if(points.length&&Number.isFinite(y(points[0]))){c.fillStyle=color;c.beginPath();c.arc(x(points[0]),y(points[0]),4,0,Math.PI*2);c.fill();}};
     stroke(rows,row=>peY(Number(row.pe)),"#172b3a");
     const percentileRows=rows.filter(row=>numberOr(row.pe_percentile)!==null&&Number(row.pe_percentile)>=0&&Number(row.pe_percentile)<=100);
-    stroke(percentileRows,row=>percentileY(Number(row.pe_percentile)),"#b7791f");
-    c.fillStyle="#687684";c.font="10px sans-serif";c.textAlign="left";c.fillText(rows[0].trade_date,left,h-8);c.textAlign="right";c.fillText(rows.at(-1).trade_date,right,h-8);c.textAlign="left";
+    stroke(rows,row=>numberOr(row.pe_percentile)===null?NaN:percentileY(Number(row.pe_percentile)),"#b7791f");
+    c.fillStyle="#687684";c.font="10px sans-serif";drawDateTicks(c, domain, left, right, h);c.textAlign="left";
     bindChartTooltip(canvas, rows, event => {
       const rect = canvas.getBoundingClientRect();
       const position=(event.clientX-rect.left)/rect.width*w;
@@ -1182,8 +1210,9 @@
     tooltip.style.left = "0px";
     tooltip.style.top = "0px";
     const bounds = tooltip.getBoundingClientRect();
-    tooltip.style.left = `${Math.max(8, Math.min(event.clientX + 14, window.innerWidth - bounds.width - 8))}px`;
-    tooltip.style.top = `${Math.max(8, Math.min(event.clientY + 14, window.innerHeight - bounds.height - 8))}px`;
+    const owner = host.matches("dialog") ? host.getBoundingClientRect() : {left:0,top:0,right:innerWidth,bottom:innerHeight};
+    tooltip.style.left = `${Math.max(owner.left+8, Math.min(event.clientX + 14, owner.right - bounds.width - 8))}px`;
+    tooltip.style.top = `${Math.max(owner.top+8, Math.min(event.clientY + 14, owner.bottom - bounds.height - 8))}px`;
     tooltip.style.visibility = "visible";
   }
 
@@ -1273,19 +1302,13 @@
     if (detailType === "index") drawPeChart(asset);
   }
 
-  document.addEventListener("click", event => {
-    const range = event.target.closest("[data-range]");
-    if (!range || runtimeState.source !== "api") return;
-    const asset = detailType === "index" ? indices[detailIndex] : stocks[detailIndex];
-    loadAssetDetail(asset, Number(range.dataset.range)).then(redrawActivePriceChart).catch(error => console.warn("历史数据加载失败：", error));
-  });
-
   document.addEventListener("trend-dashboard-range-change", event => {
     if (runtimeState.source !== "api") return;
     const {months, type, index} = event.detail || {};
     const asset = type === "index" ? indices[index] : stocks[index];
     if (!asset) return;
-    loadAssetDetail(asset, months).then(redrawActivePriceChart).catch(error => console.warn("历史数据加载失败：", error));
+    requestDetailSection(asset, type, "history", detailGeneration);
+    refreshDetailSection(asset,type,"history");
   });
 
   document.addEventListener("click", async event => {

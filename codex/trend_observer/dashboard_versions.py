@@ -11,6 +11,7 @@ from .config import ASSETS, MARKET_TIMEZONE, STYLE_COMPASS_PAIRS
 from .dividends import annual_dividend_summary
 from .ingestion import CALCULATION_VERSION
 from .quarterly import build_quarterly
+from .reporting import reporting_metadata, day
 from .review_dependencies import bind_dependencies
 from .style_compass import calculate_style_compass, style_recommendation_details
 from .supabase_store import SupabaseStore
@@ -53,7 +54,7 @@ class DashboardPublisher:
             filters={"security_id": f"eq.{sid}", "report_period": "not.is.null", "is_current": "eq.true"},
         )
 
-    def _quarterly(self, sid: str, listing_date: str | None = None) -> dict:
+    def _quarterly(self, sid: str, listing_date: str | None = None, as_of: str | None = None) -> dict:
         filters = {"security_id": f"eq.{sid}"}
         facts = self.store.select(
             "financial_facts",
@@ -63,7 +64,7 @@ class DashboardPublisher:
         )
         events = self.store.select(
             "dividend_events",
-            select="report_period,fiscal_year,announcement_id,plan_key,event_stage,cash_dividend_per_share,cash_dividend_total,approval_basis,is_current,verification_status",
+            select="report_period,fiscal_year,announcement_id,plan_key,event_stage,cash_dividend_per_share,cash_dividend_total,approval_basis,approval_date,ex_date,announcement_date,source_document_id,is_current,verification_status",
             filters=filters | {"is_current": "eq.true"},
         )
         documents = self.store.select(
@@ -76,7 +77,63 @@ class DashboardPublisher:
             select="fiscal_year,status,source_document_id",
             filters=filters,
         )
-        return bind_dependencies(build_quarterly(facts, events, documents, reviews, listing_date), sid, events)
+        metadata = reporting_metadata(facts, documents, as_of) if as_of else {}
+        if as_of:
+            documents = [d for d in documents if day(d.get("announcement_date")) and day(d["announcement_date"]) <= day(as_of)]
+            sources = {str(d.get("source_document_id")) for d in documents}
+            facts = [f for f in facts if str(f.get("source_document_id")) in sources
+                     and (not day(f.get("announcement_date")) or day(f["announcement_date"]) <= day(as_of))]
+            reviews = [r for r in reviews if str(r.get("source_document_id")) in sources]
+            # A later approval, implementation or year-completion document
+            # cannot make an older quote-date dividend total appear complete.
+            dated_events = []
+            for event in events:
+                announced = day(event.get("announcement_date"))
+                if announced and announced > day(as_of):
+                    continue
+                event = dict(event)
+                if not announced and str(event.get("source_document_id")) not in sources:
+                    event["verification_status"] = "candidate"
+                if event.get("event_stage") == "implemented" and (not day(event.get("ex_date")) or day(event["ex_date"]) > day(as_of)):
+                    event["event_stage"] = "approved"
+                if event.get("event_stage") == "approved" and (not day(event.get("approval_date")) or day(event["approval_date"]) > day(as_of)):
+                    event["event_stage"] = "proposal"
+                dated_events.append(event)
+            events = dated_events
+        result = bind_dependencies(build_quarterly(facts, events, documents, reviews, listing_date), sid, events)
+        result["reporting"] = metadata
+        if result.get("top"):
+            year = metadata.get("dividend_reference_year")
+            result["top"].update(dividend_year=year, payout_year=year,
+                                 dividend=result.get("dividends", {}).get(str(year)),
+                                 payout=result.get("dividends", {}).get(str(year)))
+        return result
+
+    def _published_dividends(self, asset: dict, record: dict, signal: dict) -> dict:
+        year = record.get("dividend_reference_year")
+        result = {"dividend_fiscal_year": year, "last_year_dividend": None,
+                  "dividend_yield": None, "implemented_dividend_per_share": None,
+                  "approved_dividend_per_share": None, "dividend_yield_status": "数据不足",
+                  "dividend_yield_issue": "分红来源尚未完成近期核验"}
+        if not self._dividend_history_current(asset, signal["trade_date"]):
+            return result
+        events = self.store.select("dividend_events",
+            select="fiscal_year,report_period,plan_key,version,event_stage,cash_dividend_per_share,announcement_id,announcement_date,approval_date,approval_basis,ex_date,bonus_shares_per_share,transfer_shares_per_share,share_basis_date,verification_status,superseded_by_plan_key,is_current",
+            filters={"security_id": f"eq.{asset['security_id']}", "report_period": "not.is.null"})
+        result = annual_dividend_summary(events, signal["trade_date"], signal.get("close"), fiscal_year=year)
+        annual = record["quarterly"].get("dividends", {}).get(str(year), {})
+        complete = (record["quarterly"].get("dividend_year_complete", {}).get(str(year))
+                    and annual.get("per_share") is not None
+                    and annual.get("status") not in ("待核对", "方案待批准"))
+        result["dividend_scope_status"] = "全年已核验" if complete else "年度待确认"
+        if not complete:
+            result.update(last_year_dividend=None, dividend_yield=None, dividend_yield_status="数据不足",
+                          dividend_yield_issue=result.get("dividend_yield_issue") or annual.get("status") or "年度分红事项尚未核齐")
+        elif annual.get("per_share") == 0:
+            result.update(last_year_dividend=0, implemented_dividend_per_share=0, approved_dividend_per_share=0)
+            if signal.get("close") and signal["close"] > 0:
+                result.update(dividend_yield=0, dividend_yield_status="已计算", dividend_yield_issue=None)
+        return result
 
     def _dividend_history_current(self, asset: dict, trade_date: str) -> bool:
         watermark = getattr(self.store, "get_watermark", lambda _key: None)(
@@ -87,6 +144,26 @@ class DashboardPublisher:
             watermark and watermark.get("status") == "normal" and last_success
             and pd.Timestamp(last_success).date() >= pd.Timestamp(trade_date).date() - timedelta(days=14)
         )
+
+    def _reporting_issues(self, asset: dict, metadata: dict, trade_date: str) -> dict:
+        watermark = getattr(self.store, "get_watermark", lambda _key: None)(
+            f"fundamentals:CN:{asset['symbol']}:eastmoney") or {}
+        latest = day(metadata.get("latest_financial_report_period"))
+        source_latest = day(watermark.get("source_latest_date"))
+        cutoff = day(trade_date)
+        issue = None
+        reference_issue = None
+        if watermark.get("status") in {"failed", "backoff"}:
+            issue = "财报来源最近检查失败；报告期仅代表已入库报告，是否有更新待核对。"
+            reference_issue = "年报来源检查失败，暂沿用已入库年报年度。" if metadata.get("dividend_reference_year") else "年报来源检查失败，尚无可用参考年度。"
+        elif not watermark.get("last_success_at"):
+            issue = "财报来源检查记录缺失，是否有更新待核对。"
+        elif source_latest and cutoff and source_latest <= cutoff and (not latest or source_latest > latest):
+            issue = "来源存在较新报告期，报告入库及公告日期待核对。"
+            year = metadata.get("dividend_reference_year")
+            if (source_latest.month, source_latest.day) == (12, 31) and (not year or source_latest.year > year):
+                reference_issue = "来源年报记录与已入库年报不一致，暂沿用现有参考年度。"
+        return {"latest_financial_report_issue": issue, "dividend_reference_issue": reference_issue}
 
     def _latest_fundamental_assessment(self, sid: str) -> dict | None:
         rows = self.store.select(
@@ -178,6 +255,7 @@ class DashboardPublisher:
             )
         for asset in assets:
             signal = self._latest_signal(asset["security_id"])
+            original_signal = signal
             expected_date = (self.store.last_completed_trading_date(asset["market"], now)
                              if hasattr(self.store, "last_completed_trading_date")
                              else self.store.previous_trading_date(asset["market"], now.date()))
@@ -228,8 +306,14 @@ class DashboardPublisher:
                     "fundamental_assessment": assessment,
                     "fundamental_status": (assessment or {}).get("fundamental_status", "数据不足"),
                     "dividend_safety_status": (assessment or {}).get("dividend_safety_status", "数据不足"),
-                    "quarterly": self._quarterly(asset["security_id"], asset.get("listing_date")),
+                    "quarterly": self._quarterly(asset["security_id"], asset.get("listing_date"), signal.get("trade_date")),
                 }
+                record |= record["quarterly"].get("reporting", {})
+                record |= self._reporting_issues(asset, record, signal["trade_date"])
+                record["price_adjustment"] = "qfq" if self._is_current_calculation(original_signal) else None
+                record["history_calculation_version"] = (original_signal or {}).get("calculation_version")
+                record["price_basis_date"] = record.get("last_valid_trade_date")
+                record["price_reference_close"] = (original_signal or {}).get("close")
                 if signal.get("data_status") == "current":
                     verified = self._dividend_history_current(asset, signal["trade_date"])
                     by_year: dict[int, set[str]] = {}
@@ -237,43 +321,31 @@ class DashboardPublisher:
                         by_year.setdefault(int(event["fiscal_year"]), set()).add(event.get("verification_status") or "candidate")
                     if any(len(statuses) > 1 for statuses in by_year.values()):
                         verified = False
-                    if self._dividend_history_current(asset, signal["trade_date"]):
-                        yield_events = self.store.select(
-                            "dividend_events",
-                            select="fiscal_year,report_period,plan_key,version,event_stage,cash_dividend_per_share,announcement_id,announcement_date,approval_date,approval_basis,ex_date,verification_status,superseded_by_plan_key,is_current",
-                            filters={"security_id": f"eq.{asset['security_id']}", "report_period": "not.is.null"},
-                        )
-                        record |= annual_dividend_summary(yield_events, signal["trade_date"], signal.get("close"))
-                        annual_review = record["quarterly"].get("dividends", {}).get(str(record["dividend_fiscal_year"]), {})
-                        complete = (record["quarterly"].get("dividend_year_complete", {}).get(str(record["dividend_fiscal_year"]))
-                                    and annual_review.get("per_share") is not None
-                                    and annual_review.get("status") not in ("待核对", "方案待批准"))
-                        record["dividend_scope_status"] = "全年已核验" if complete else "已确认部分／年度待确认"
-                        if complete and annual_review.get("per_share") == 0:
-                            record.update(last_year_dividend=0, dividend_yield=0, implemented_dividend_per_share=0,
-                                          approved_dividend_per_share=0, dividend_yield_status="已计算", dividend_yield_issue=None)
-                    else:
-                        record |= {
-                            "last_year_dividend": None, "dividend_yield": None,
-                            "dividend_fiscal_year": pd.Timestamp(signal["trade_date"]).year - 1,
-                            "dividend_yield_status": "数据不足",
-                            "dividend_yield_issue": "分红来源尚未完成近期核验",
-                        }
+                    record |= self._published_dividends(asset, record, signal)
                     record |= stock_three_year_returns(
                         self.store.history(asset["security_id"]), dividends, signal["trade_date"],
                         dividend_history_current=verified,
                     )
                 else:
+                    record |= self._published_dividends(asset, record, signal)
+                    record["dividend_yield"] = None
+                    record["dividend_yield_status"] = "数据延迟"
+                    record["dividend_yield_issue"] = signal.get("data_issue")
                     record |= {
-                        "last_year_dividend": None, "dividend_yield": None,
-                        "dividend_fiscal_year": (expected_date.year - 1),
-                        "dividend_yield_status": "数据延迟",
-                        "dividend_yield_issue": signal.get("data_issue"),
                         "price_return_3y": None, "total_return_3y": None,
                         "total_return_3y_status": "数据延迟", "total_return_3y_issue": signal.get("data_issue"),
                         "total_return_3y_start_date": None, "total_return_3y_end_date": signal.get("trade_date"),
                         "total_return_3y_method": "tax_before_dividend_reinvested_on_ex_date",
                     }
+                top = record["quarterly"].get("top")
+                if top:
+                    # The current-reference summary shares the list's quote-date
+                    # per-share basis. Historical annual rows retain source facts.
+                    top["dividend"] = dict(top.get("dividend") or {},
+                        per_share=record.get("last_year_dividend"),
+                        implemented_per_share=record.get("implemented_dividend_per_share"),
+                        approved_per_share=record.get("approved_dividend_per_share"),
+                        status=record.get("dividend_yield_issue") or record.get("dividend_scope_status") or "待核对")
             records.append(record)
         assets_by_name = {asset["name"]: asset for asset in assets}
         allocation = self._allocation()
