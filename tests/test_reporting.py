@@ -42,6 +42,17 @@ class ReportingTest(unittest.TestCase):
         facts[0]["announcement_date"] = "2026-12-01"
         self.assertIsNone(reporting_metadata(facts, documents, "2026-11-27")["latest_financial_report_period"])
 
+    def test_fact_announcement_date_survives_missing_document_date(self):
+        from codex.trend_observer.reporting import available_documents
+        docs = [{"source_document_id":"wind", "document_type":"structured_financial_snapshot", "announcement_date":None}]
+        facts = [{"source_document_id":"wind", "report_period":"2026-09-30", "is_current":True,
+                  "period_type":"year_to_date", "announcement_date":"2026-10-31"}]
+        self.assertEqual(reporting_metadata(facts, docs, "2026-11-27")["latest_financial_report_period"], "2026-09-30")
+        self.assertEqual(len(available_documents(facts, docs, "2026-11-27")), 1)
+        self.assertEqual(available_documents(facts, docs, "2026-10-30"), [])
+        docs[0]["announcement_date"]="2026-12-01"
+        self.assertEqual(available_documents(facts, docs, "2026-11-27"), [])
+
 
 class PublishedDividendCompletenessTest(unittest.TestCase):
     def setUp(self):

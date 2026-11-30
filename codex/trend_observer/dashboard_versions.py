@@ -11,7 +11,7 @@ from .config import ASSETS, MARKET_TIMEZONE, STYLE_COMPASS_PAIRS
 from .dividends import annual_dividend_summary
 from .ingestion import CALCULATION_VERSION
 from .quarterly import build_quarterly
-from .reporting import reporting_metadata, day
+from .reporting import reporting_metadata, available_documents, day
 from .review_dependencies import bind_dependencies
 from .style_compass import calculate_style_compass, style_recommendation_details
 from .supabase_store import SupabaseStore
@@ -79,10 +79,11 @@ class DashboardPublisher:
         )
         metadata = reporting_metadata(facts, documents, as_of) if as_of else {}
         if as_of:
-            documents = [d for d in documents if day(d.get("announcement_date")) and day(d["announcement_date"]) <= day(as_of)]
-            sources = {str(d.get("source_document_id")) for d in documents}
+            documents = available_documents(facts, documents, as_of)
+            sources = {str(d.get("source_document_id")): d for d in documents}
             facts = [f for f in facts if str(f.get("source_document_id")) in sources
-                     and (not day(f.get("announcement_date")) or day(f["announcement_date"]) <= day(as_of))]
+                     and (day(f.get("announcement_date")) or day(sources[str(f["source_document_id"])].get("announcement_date")))
+                     and (day(f.get("announcement_date")) or day(sources[str(f["source_document_id"])].get("announcement_date"))) <= day(as_of)]
             reviews = [r for r in reviews if str(r.get("source_document_id")) in sources]
             # A later approval, implementation or year-completion document
             # cannot make an older quote-date dividend total appear complete.
