@@ -171,8 +171,16 @@ def build_quarterly(
             reported[(year, quarter, metric)] = fact
             if fact.get("verification_status") == "verified":
                 verified[(year, quarter, metric)] = fact
+    reviews = {int(row["fiscal_year"]): row for row in year_reviews
+               if str(row.get("source_document_id")) in sources}
     if not reported:
-        return {"status": "数据不足", "reason": "尚无已入库的定期报告", "years": [], "metrics": {}, "dividends": {}}
+        # Dividend completeness does not depend on having a usable profit
+        # metric. Payout ratio remains unavailable until profit is verified.
+        dividend_years = set(reviews) | {_year(e.get("report_period")) for e in events}
+        dividend_years.discard(None)
+        return {"status": "数据不足", "reason": "尚无可用的定期报告指标", "years": [], "metrics": {},
+                "dividends": {str(year): _dividend_year(year, events, reviews.get(year), None) for year in sorted(dividend_years)},
+                "dividend_year_complete": {str(year): reviews.get(year, {}).get("status") == "complete" for year in dividend_years}}
     latest_year, latest_quarter = max((year, q) for year, q, _ in reported)
     years = list(range(latest_year - 9, latest_year + 1))
     # Report documents establish disclosure even when the selected metric is absent.
@@ -186,8 +194,6 @@ def build_quarterly(
     if listing_date:
         listed_year = date.fromisoformat(str(listing_date)[:10]).year
         years = [year for year in years if year >= listed_year or any(y == year for y, _ in disclosed)]
-    reviews = {int(row["fiscal_year"]): row for row in year_reviews
-               if str(row.get("source_document_id")) in sources}
     metrics = {}
     for metric, (label, unit, _) in METRICS.items():
         columns = []

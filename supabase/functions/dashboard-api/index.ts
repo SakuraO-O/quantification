@@ -80,6 +80,9 @@ Deno.serve(async (request) => {
     const section = url.searchParams.get("section") ?? "all";
     if (!["all", "history", "fundamentals"].includes(section)) return json(request, {error:"invalid_section"}, 400);
     if (section === "fundamentals" && !canViewFundamentals) return json(request, {error:"forbidden"}, 403);
+    if (section !== "fundamentals" && asset.asset_type === "股票" && "price_adjustment" in asset && asset.price_adjustment !== "qfq") {
+      return json(request, {error:"stock_adjustment_not_ready"}, 503);
+    }
     const range = url.searchParams.get("range") ?? "1y";
     const months = ({ "3m": 3, "6m": 6, "1y": 12, "3y": 36, "5y": 60 } as Record<string, number>)[range] ?? 12;
     const historyEnd = String(asset.last_valid_trade_date || asset.trade_date || "").slice(0, 10);
@@ -88,32 +91,44 @@ Deno.serve(async (request) => {
     const history: Array<Record<string, unknown>> = [];
     if (section !== "fundamentals") {
       for (let offset = 0; ; offset += 1000) {
-        const page = await admin.from("asset_daily_signals")
+        let query = admin.from("asset_daily_signals")
           .select("trade_date,close,ma20,ma60,ma120,ma200,short_trend,mid_trend,long_trend,pe,pe_percentile,valuation_status")
           .eq("security_id", security.security_id).gte("trade_date", start.toISOString().slice(0, 10))
-          .lte("trade_date", historyEnd).order("trade_date").range(offset, offset + 999);
+          .lte("trade_date", historyEnd).order("trade_date");
+        if (asset.history_calculation_version || asset.calculation_version) query = query.eq("calculation_version", String(asset.history_calculation_version || asset.calculation_version));
+        const page = await query.range(offset, offset + 999);
         if (page.error) return json(request, { error: "asset_detail_query_failed" }, 500);
         history.push(...(page.data ?? []));
         if ((page.data ?? []).length < 1000) break;
       }
     }
+    // Market history can be rebased after a later corporate action. Do not
+    // mix that history with an immutable older quote/adjustment basis.
+    const last = history.at(-1);
+    const reference = Number(asset.price_reference_close);
+    if (asset.asset_type === "股票" && asset.price_reference_close != null && last
+        && String(last.trade_date) === historyEnd && Number.isFinite(reference)
+        && Math.abs(Number(last.close)-reference) > Math.max(0.000001, Math.abs(reference)*1e-8)) {
+      return json(request, {error:"history_basis_changed", message:"历史价格口径已更新，请刷新看板后重试"}, 409);
+    }
     const peHistory: Array<{ trade_date: string; pe: number | null; pe_percentile: number | null; valuation_status: string | null }> = [];
     if (asset.asset_type === "指数" && section !== "fundamentals") {
       const peEnd = historyEnd;
-      const peStart = new Date(peEnd);
-      peStart.setFullYear(peStart.getFullYear() - 10);
+      const peStart = start;
       for (let offset = 0; ; offset += 1000) {
-        const page = await admin.from("asset_daily_signals")
+        let query = admin.from("asset_daily_signals")
           .select("trade_date,pe,pe_percentile,valuation_status")
           .eq("security_id", security.security_id).gte("trade_date", peStart.toISOString().slice(0, 10)).lte("trade_date", peEnd)
-          .not("pe", "is", null).order("trade_date").range(offset, offset + 999);
+          .not("pe", "is", null).order("trade_date");
+        if (asset.calculation_version) query = query.eq("calculation_version", String(asset.calculation_version));
+        const page = await query.range(offset, offset + 999);
         if (page.error) return json(request, { error: "asset_pe_history_query_failed" }, 500);
         peHistory.push(...(page.data ?? []));
         if ((page.data ?? []).length < 1000) break;
       }
     }
     if (!canViewFundamentals || section === "history") {
-      return json(request, { version: version.dashboard_version_id, asset: withoutQuarterly(asset), range, history, pe_history: peHistory, fundamentals_access: false });
+      return json(request, { version: version.dashboard_version_id, asset: withoutQuarterly(asset), range, history, history_start_date: start.toISOString().slice(0,10), history_end_date: historyEnd, pe_history: peHistory, fundamentals_access: false });
     }
     const [assessmentResult, factsResult, dividendsResult, industryResult, sourcesResult] = await Promise.all([
       admin.from("fundamental_assessments").select("report_period,dividend_safety_status,operating_quality_status,cash_reinvestment_status,capital_structure_status,fundamental_status,evidence,main_risk,calculation_version,created_at").eq("security_id", security.security_id).order("report_period", { ascending: false }).order("created_at", { ascending: false }).limit(1).maybeSingle(),

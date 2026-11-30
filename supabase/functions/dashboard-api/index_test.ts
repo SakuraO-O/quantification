@@ -18,6 +18,8 @@ let historyFailure: boolean;
 let marketDate: string | null;
 let assetType: string;
 let runtimeFailure = false;
+let assetExtra: Record<string, unknown> = {};
+let historyOverride: Array<Record<string, unknown>> | null = null;
 
 const rows = Array.from({length:1103}, (_, index) => ({trade_date:`day-${index}`, close:index}));
 function reset() {
@@ -27,6 +29,8 @@ function reset() {
   marketDate = "2026-11-18";
   assetType = "股票";
   runtimeFailure = false;
+  assetExtra = {};
+  historyOverride = null;
 }
 reset();
 globalThis.fetch = ((input: RequestInfo | URL) => {
@@ -41,6 +45,7 @@ globalThis.fetch = ((input: RequestInfo | URL) => {
   if (url.pathname === "/rest/v1/dashboard_versions") return json([{
     dashboard_version_id:"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", payload:{assets:[{
       symbol:"sh600938", market:"CN", asset_type:assetType, trade_date:marketDate,
+      ...assetExtra,
       quarterly:{status:"已计算", years:[2026]}
     }]}
   }]);
@@ -49,7 +54,7 @@ globalThis.fetch = ((input: RequestInfo | URL) => {
     if (historyFailure) return json({message:"history unavailable"}, 500);
     const offset = Number(url.searchParams.get("offset") || 0);
     const limit = Number(url.searchParams.get("limit") || 1000);
-    return json(rows.slice(offset, offset + limit));
+    return json((historyOverride || rows).slice(offset, offset + limit));
   }
   if (["fundamental_assessments","financial_facts","dividend_events","industry_metric_values","source_documents"].some(table => url.pathname === `/rest/v1/${table}`)) return json([]);
   throw new Error(`Unmocked request ${url.pathname}`);
@@ -97,6 +102,28 @@ Deno.test("history query failure remains local to the history response", async (
   const response = await handler(request("history"));
   assertEquals(response.status, 500);
   await response.body?.cancel();
+});
+Deno.test("detail histories share the selected window and use the snapshot calculation version", async () => {
+  reset(); assetType = "指数"; assetExtra = {calculation_version:"trend-v2.4.0"};
+  const req = new Request(request("history").url.replace("range=5y", "range=3m"), request("history"));
+  const response = await handler(req);
+  assertEquals(response.status, 200); await response.body?.cancel();
+  const queries = calls.filter(url => url.pathname.endsWith("asset_daily_signals"));
+  assert(queries.some(url => url.searchParams.get("pe") === "not.is.null"));
+  for (const query of queries) {
+    assert(query.searchParams.getAll("trade_date").includes("gte.2026-08-18"));
+    assert(query.searchParams.getAll("trade_date").includes("lte.2026-11-18"));
+    assertEquals(query.searchParams.get("calculation_version"), "eq.trend-v2.4.0");
+  }
+  assertEquals(calls.find(url => url.pathname.endsWith("asset_daily_signals"))!.searchParams.get("calculation_version"), "eq.trend-v2.4.0");
+});
+Deno.test("rebased stock history cannot be combined with an older quote snapshot", async () => {
+  reset(); assetExtra = {price_reference_close:20}; historyOverride = [{trade_date:"2026-11-18",close:10}];
+  const response = await handler(request("history"));
+  assertEquals(response.status, 409);
+  assertEquals((await response.json()).error, "history_basis_changed");
+  const fundamental = await handler(request("fundamentals"));
+  assertEquals(fundamental.status, 200); await fundamental.body?.cancel();
 });
 const publicationNow = new Date("2026-11-29T04:00:00Z");
 const publicationVersion = {dashboard_version_id:"published-v1"};

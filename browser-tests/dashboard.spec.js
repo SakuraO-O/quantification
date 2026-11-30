@@ -31,6 +31,8 @@ const assets = [
     short_trend: '短期强势', mid_trend: '中期上升', long_trend: '长期上升',
     dividend_yield: 4, last_year_dividend: 1.2, dividend_fiscal_year: 2025,
     dividend_yield_status: '已计算', dividend_safety_status: '稳健',
+    implemented_dividend_per_share: 1, approved_dividend_per_share: 0.2,
+    latest_financial_report_period: '2026-06-30', price_adjustment: 'qfq', price_basis_date: '2026-10-10',
     fundamental_status: '稳健', report_period: '2026Q2'
   }
 ];
@@ -85,6 +87,7 @@ async function mockBackend(page, options = {}) {
       return json(route,{version:'local-fixed-version-1',generated_at:'2026-10-10T10:00:00Z',runtime:state.runtime || null,publication:state.publication || {label:'数据正常',tone:'good',markets:[],details:[]}});
     }
     if (url.pathname.startsWith('/functions/v1/dashboard-api/asset/')) {
+      if (state.historyHandler && url.searchParams.get('section') === 'history') return state.historyHandler(route, url);
       if (state.holdDetails && url.searchParams.get("section") !== "fundamentals") await new Promise(resolve => state.detailGates.push(resolve));
       const symbol = decodeURIComponent(url.pathname.split('/').pop());
       const asset = (state.customAssets || assets).find(item => item.symbol === symbol);
@@ -296,7 +299,7 @@ test('filters assets and opens index and stock details with chart labels', async
   expect(await page.evaluate(() => dividendAmount(1.23456))).toBe('1.2346');
   await page.locator('#stock-body tr').click();
   await expect(page.locator('#detail-title')).toContainText('长江电力');
-  await expect(page.locator('#detail-modal .metric-card').filter({ hasText: '每股分红' }).locator('b')).toHaveText('1.2000 元/股');
+  await expect(page.locator('#detail-modal .dividend-card .dividend-line strong')).toHaveText(['1.0000 元/股','0.2000 元/股']);
   await expect(page.locator('#detail-content .research-section').filter({ hasText: '分红事件' }).locator('tbody tr').first()).toContainText('0.1235');
   await expect(page.locator('#detail-content')).toBeVisible();
   await page.locator('#detail-content').evaluate(element => { element.scrollTop = element.scrollHeight; });
@@ -341,11 +344,11 @@ test('shows cloud PE history when the current trading day has no PE', async ({ p
   await login(page);
   await expect(page.locator('#dashboard-publication-status')).toBeVisible();
   await page.locator('#index-body tr').click();
-  await expect(page.locator('#detail-content')).toContainText('最近 PE 12.00（2026-10-08）');
+  await expect(page.locator('#detail-content')).toContainText('最近 PE 12.00 · 2026-10-08');
   await expect(page.locator('#detail-content')).toContainText('PE 尚未更新至行情日');
   await expect(page.locator('#detail-content')).toContainText('估值数据不足');
   await page.locator('[data-range="3"]').first().click();
-  await expect(page.locator('#detail-content')).toContainText('最近 PE 12.00（2026-10-08）');
+  await expect(page.locator('#detail-content')).toContainText('最近 PE 12.00 · 2026-10-08');
   expect(state.unexpected).toEqual([]);
 });
 
@@ -427,17 +430,18 @@ test('keeps missing production allocation and style score visibly unavailable', 
 test('shows published dividend gaps without inventing a zero yield', async ({ page }) => {
   await mockBackend(page, { customAssets: [assets[0], {
     ...assets[1], dividend_yield: null, last_year_dividend: null,
+    implemented_dividend_per_share: null, approved_dividend_per_share: null,
     dividend_yield_status: '数据不足', dividend_yield_issue: '分红来源尚未完成近期核验'
   }] });
   await login(page);
   await page.locator('.tab[data-view="stock"]').click();
   const row = page.locator('#stock-body tr');
-  await expect(row).toContainText('数据不足');
-  await expect(row.locator('td[title="分红来源尚未完成近期核验"]')).toHaveText('数据不足');
+  await expect(row.locator('td[title="分红来源尚未完成近期核验"]').last()).toHaveText('—');
   await expect(row).not.toContainText('0.00%');
   await row.click();
-  await expect(page.locator('#detail-modal .metric-card').filter({ hasText: '股息率' }).locator('b')).toHaveText('数据不足');
-  await expect(page.locator('#detail-modal .metric-card').filter({ hasText: '每股分红' }).locator('b')).toHaveText('—');
+  await expect(page.locator('#detail-modal .metric-card').filter({ hasText: '股息率' }).locator('b')).toHaveText('—');
+  await expect(page.locator('#detail-modal .dividend-card .dividend-line strong')).toHaveText(['— 元/股','— 元/股']);
+  await expect(page.locator('#detail-modal .dividend-card')).toContainText('分红来源尚未完成近期核验');
 });
 
 test('renders published quarterly figures, switches metrics, and shows source labels', async ({ page }) => {
@@ -627,9 +631,118 @@ test('redraws chart after changing its time range without JavaScript errors', as
   await page.waitForFunction(() => window.__trendDashboardRuntime.historyRanges.get('600900') === '1y');
   await page.locator('[data-range="60"]').click();
   await page.waitForFunction(() => window.__trendDashboardRuntime.historyRanges.get('600900') === '5y');
+  await page.locator('#price-chart').scrollIntoViewIfNeeded();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await page.locator('#price-chart').hover();
   await expect(page.locator('#dashboard-chart-tooltip')).toContainText(/13[0-2]\.00/);
   expect(errors).toEqual([]);
+});
+
+test('stock list follows the compact field contract and latest report never falls back to annual assessment', async ({page}) => {
+  const stock = {...assets[1], latest_financial_report_period:'2026-09-30', return_3y:0.35, price_return_3y:0.99, total_return_3y:1.2};
+  await mockBackend(page,{customAssets:[assets[0],stock,{...stock,symbol:'600001',name:'测试异常',investment_advice:'暂停关注',fundamental_status:'稳健'}, {...stock,symbol:'600002',name:'基本面缺数',fundamental_status:'数据不足'}],detailAssessment:{report_period:'2025-12-31'}});
+  await login(page);await page.locator('.tab[data-view="stock"]').click();
+  await expect(page.locator('#stock-view thead th')).toHaveCount(17);
+  await expect(page.locator('#stock-body tr').first().locator('td').nth(15)).toHaveText('+35.00%');
+  await expect(page.locator('#stock-body tr').first().locator('td').last()).toHaveText('2026Q3');
+  expect(await page.locator('#stock-view col').evaluateAll(cols=>cols.map(col=>col.getAttribute('style')))).toHaveLength(17);
+  await page.locator('#stock-anomaly').check();
+  await expect(page.locator('#stock-body tr')).toHaveCount(1);await expect(page.locator('#stock-body tr')).toContainText('测试异常');
+  await page.locator('#stock-anomaly').uncheck();await page.locator('#stock-search').fill('长江');
+  await page.locator('#stock-body tr').click();
+  await expect(page.locator('.stock-overview > .metric-card')).toHaveCount(5);
+  await expect(page.locator('.stock-overview .metric-card').filter({hasText:'最新财报报告期'})).toContainText('2026Q3');
+  await expect.poll(()=>page.evaluate(()=>stocks[detailIndex].assessment?.report_period)).toBe('2025-12-31');
+  await expect(page.locator('.stock-overview .metric-card').filter({hasText:'最新财报报告期'})).toContainText('2026Q3');
+  await expect(page.locator('#detail-position')).toHaveText('1 / 1');
+  await expect(page.locator('#next-detail')).toBeDisabled();
+});
+
+test('index related fields share one row and chart controls reset after close', async ({page}) => {
+  await page.setViewportSize({width:1280,height:900});
+  await mockBackend(page,{customAssets:[{...assets[0],ma120:4000,ma200:3900,ma120_slope_20d:0.0092,ma200_slope_40d:0.0283},assets[1]]});
+  await login(page);await expect(page.locator('#index-body tr')).toHaveCount(1);await page.locator('#index-body tr').click();
+  await expect(page.locator('.index-overview > .metric-card')).toHaveCount(9);
+  for (const label of ['PE百分位','MA120','MA200']) {
+    const card=page.locator('.index-overview > .metric-card').filter({has:page.locator('small').filter({hasText:new RegExp('^'+label+'$')})});
+    const parts=await card.locator('.detail-value-row').evaluate(row=>[...row.children].map(el=>({y:el.getBoundingClientRect().y,h:el.getBoundingClientRect().height})));
+    expect(parts).toHaveLength(2);expect(Math.abs(parts[0].y+parts[0].h/2-parts[1].y-parts[1].h/2)).toBeLessThan(3);
+  }
+  await page.locator('[data-ma="ma120"]').click();await page.locator('[data-ma="ma200"]').click();await page.locator('[data-trend-band="long"]').click();
+  await expect(page.locator('[data-ma][aria-pressed="true"]')).toHaveCount(0);
+  await expect(page.locator('[data-trend-band][aria-pressed="true"]')).toHaveCount(0);
+  await page.locator('[data-close="detail-modal"]').click();await page.locator('#index-body tr').click();
+  await expect(page.locator('[data-range="12"]')).toHaveAttribute('aria-pressed','true');
+  await expect(page.locator('[data-ma="ma120"]')).toHaveAttribute('aria-pressed','true');
+  await expect(page.locator('[data-trend-band="long"]')).toHaveAttribute('aria-pressed','true');
+  await page.screenshot({path:'/tmp/implemented-index-detail.png'});
+});
+
+test('stock detail keeps overview fixed while the chart scrolls and combines legends on wide screens', async ({page}) => {
+  await page.setViewportSize({width:1280,height:900});await mockBackend(page);await login(page);
+  await page.locator('.tab[data-view="stock"]').click();await page.locator('#stock-body tr').click();
+  await expect(page.locator('#history-count')).toContainText('已加载 3 条');
+  const legends=await page.locator('.detail-legends').evaluate(el=>[...el.children].map(child=>child.getBoundingClientRect().y));
+  expect(Math.abs(legends[0]-legends[1])).toBeLessThan(10);
+  await page.screenshot({path:'/tmp/implemented-stock-detail.png'});
+  await page.setViewportSize({width:758,height:695});
+  const fixedTop=(await page.locator('.detail-fixed').boundingBox()).y;
+  await page.locator('.detail-scroll').evaluate(el=>{el.scrollTop=el.scrollHeight;});
+  expect((await page.locator('.detail-fixed').boundingBox()).y).toBe(fixedTop);
+  await expect(page.locator('[data-close="detail-modal"]')).toBeVisible();
+  expect(await page.locator('.detail-scroll').evaluate(el=>el.clientHeight)).toBeGreaterThan(100);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});
+
+test('delayed stock keeps independent financial fields and shows a reason beside missing prices', async ({page}) => {
+  await mockBackend(page,{customAssets:[assets[0],{...assets[1],data_status:'delayed',data_issue:'应有 2026-10-10，来源最新 2026-10-09',last_valid_trade_date:'2026-10-09', latest_financial_report_period:'2026-09-30'}]});
+  await login(page);await page.locator('.tab[data-view="stock"]').click();await page.locator('#stock-body tr').click();
+  await expect(page.locator('#detail-title')).toContainText('—');
+  await expect(page.locator('#detail-subtitle')).toContainText('2026-10-09');
+  await expect(page.locator('.detail-warning')).toContainText('应有 2026-10-10');
+  await expect(page.locator('.stock-overview .metric-card').filter({hasText:'最新财报报告期'})).toContainText('2026Q3');
+  await expect(page.locator('.stock-overview .metric-card').filter({hasText:'股息率'}).locator('b')).toHaveText('—');
+});
+
+test('history basis changes give a usable refresh action while fundamentals stay available', async ({page}) => {
+  const state=await mockBackend(page,{historyHandler:route=>json(route,{error:'history_basis_changed'},409)});
+  await login(page);await page.locator('.tab[data-view="stock"]').click();await page.locator('#stock-body tr').click();
+  await expect(page.locator('#history-count')).toContainText('历史价格口径已更新');
+  await expect(page.locator('[data-detail-retry="history"]')).toHaveText('刷新看板');
+  await page.locator('[data-pane="source"]').click();await expect(page.locator('#pane-source')).toContainText('2026Q2');
+  state.historyHandler=route=>json(route,{history:[{trade_date:'2026-10-09',close:30},{trade_date:'2026-10-10',close:31}],pe_history:[]});
+  await page.locator('[data-pane="price"]').click();await page.locator('[data-detail-retry="history"]').click();
+  await expect(page.locator('#history-count')).toContainText('已加载 2 条');
+  expect(state.unexpected).toEqual([]);
+});
+
+test('late failure from the old range does not replace the newly loaded chart', async ({page}) => {
+  let release;const oldResponse=new Promise(resolve=>{release=resolve;});
+  await mockBackend(page,{historyHandler:async(route,url)=>{
+    if (url.searchParams.get('range')==='1y') {await oldResponse;return json(route,{error:'old_range_failed'},500);}
+    return json(route,{history:[{trade_date:'2026-10-09',close:30},{trade_date:'2026-10-10',close:31}],pe_history:[]});
+  }});
+  await login(page);await page.locator('.tab[data-view="stock"]').click();await expect(page.locator('#stock-body tr')).toHaveCount(1);await page.locator('#stock-body tr').click();
+  await expect(page.locator('#history-count')).toContainText('正在加载');await page.locator('[data-range="60"]').click();
+  await expect(page.locator('#history-count')).toContainText('已加载 2 条');
+  const failed=page.waitForResponse(response=>response.url().includes('range=1y')&&response.status()===500);release();await failed;
+  await expect(page.locator('#history-count')).toContainText('已加载 2 条');
+  await expect(page.locator('[data-detail-retry="history"]')).toHaveCount(0);
+});
+
+test('stock navigation follows the visible sorted list and preserves chart choices', async ({page}) => {
+  await mockBackend(page,{customAssets:[assets[0],assets[1],{...assets[1],symbol:'600001',name:'测试上涨',daily_return:0.03},{...assets[1],symbol:'600002',name:'测试下跌',daily_return:-0.02}]});
+  await login(page);await page.locator('.tab[data-view="stock"]').click();await expect(page.locator('#stock-body tr')).toHaveCount(3);
+  await page.locator('[data-stock-sort="day"]').click();
+  const first=await page.locator('#stock-body tr').first().locator('td b').innerText();
+  const second=await page.locator('#stock-body tr').nth(1).locator('td b').innerText();
+  await page.locator('#stock-body tr').first().click();await expect(page.locator('#detail-title')).toContainText(first);
+  await page.locator('[data-range="36"]').click();await page.locator('[data-ma="ma60"]').click();await page.locator('[data-trend-band="short"]').click();
+  await page.locator('#next-detail').click();await expect(page.locator('#detail-title')).toContainText(second);
+  await expect(page.locator('#detail-position')).toHaveText('2 / 3');
+  await expect(page.locator('[data-range="36"]')).toHaveAttribute('aria-pressed','true');
+  await expect(page.locator('[data-ma="ma60"]')).toHaveAttribute('aria-pressed','true');
+  await expect(page.locator('[data-trend-band="short"]')).toHaveAttribute('aria-pressed','true');
 });
 
 

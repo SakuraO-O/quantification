@@ -116,6 +116,8 @@ def import_quarterly_evidence(store: SupabaseStore, manifest: dict, fetch_docume
             raise ValueError("已批准方案缺少批准或授权依据")
         if stage == "implemented" and "implementation" not in roles:
             raise ValueError("已实施方案缺少实施公告")
+        if item.get("share_basis_date"):
+            _checked_date(item["share_basis_date"])
         if stage == "implemented":
             _checked_date(item["ex_date"])
             for field in ("bonus_shares_per_share", "transfer_shares_per_share"):
@@ -145,7 +147,7 @@ def import_quarterly_evidence(store: SupabaseStore, manifest: dict, fetch_docume
     event_history: dict[str, list[dict]] = {}
     candidates: dict[str, list[dict]] = {}
     for row in store.select("dividend_events",
-                            select="dividend_event_id,announcement_id,fiscal_year,plan_key,version,event_stage,report_period,approval_basis,cash_dividend_per_share,cash_dividend_total,source_document_id,ex_date,bonus_shares_per_share,transfer_shares_per_share,is_current,verification_status",
+                            select="dividend_event_id,announcement_id,fiscal_year,plan_key,version,event_stage,report_period,approval_basis,cash_dividend_per_share,cash_dividend_total,source_document_id,ex_date,bonus_shares_per_share,transfer_shares_per_share,share_basis_date,is_current,verification_status",
                             filters={"security_id": f"eq.{sid}"}, order="dividend_event_id.asc"):
         if row.get("plan_key"):
             event_history.setdefault(str(row["plan_key"]), []).append(row)
@@ -214,6 +216,7 @@ def import_quarterly_evidence(store: SupabaseStore, manifest: dict, fetch_docume
                 and prior["report_period"] == item["report_period"]
                 and prior.get("approval_basis") == item.get("approval_basis")
                 and prior.get("ex_date") == item.get("ex_date")
+                and prior.get("share_basis_date") == item.get("share_basis_date")
                 and Decimal(str(prior.get("bonus_shares_per_share") or 0)) == Decimal(str(item.get("bonus_shares_per_share") or 0))
                 and Decimal(str(prior.get("transfer_shares_per_share") or 0)) == Decimal(str(item.get("transfer_shares_per_share") or 0))
                 and prior["source_document_id"] == main_id):
@@ -227,6 +230,7 @@ def import_quarterly_evidence(store: SupabaseStore, manifest: dict, fetch_docume
             "approval_basis": item.get("approval_basis"), "ex_date": item.get("ex_date"),
             "bonus_shares_per_share": item.get("bonus_shares_per_share"),
             "transfer_shares_per_share": item.get("transfer_shares_per_share"),
+            "share_basis_date": item.get("share_basis_date"),
             "announcement_date": documents[refs[-1]["key"]]["announcement_date"],
             "source_document_id": main_id, "verification_status": "verified",
             "verified_by": reviewer, "verified_at": checked_at, "is_current": False,
