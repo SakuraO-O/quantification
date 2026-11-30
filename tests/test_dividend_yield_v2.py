@@ -7,6 +7,11 @@ from codex.trend_observer.ingestion import CALCULATION_VERSION
 
 
 class DividendYieldV2Test(unittest.TestCase):
+    def test_undated_proposal_is_not_an_empty_stage_or_a_confirmed_zero(self):
+        event = {"report_period":"2025-12-31", "event_stage":"proposal", "plan_key":"unknown", "is_current":True,"verification_status":"candidate"}
+        result=annual_dividend_summary([event],"2026-11-27",10,fiscal_year=2025)
+        self.assertIsNone(result["approved_dividend_per_share"])
+        self.assertEqual(result["approved_dividend_status"],"待核对")
     @staticmethod
     def reviewed(events):
         return [dict(event, verification_status="verified", bonus_shares_per_share=0,

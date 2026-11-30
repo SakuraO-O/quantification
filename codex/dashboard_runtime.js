@@ -170,6 +170,8 @@
       dividendFiscalYear: asset.dividend_fiscal_year || null,
       dividendReferenceIssue: asset.dividend_reference_issue || null,
       implementedDividend: asset.implemented_dividend_per_share, approvedDividend: asset.approved_dividend_per_share,
+      implementedDividendStatus: asset.implemented_dividend_status, approvedDividendStatus: asset.approved_dividend_status,
+      dividendDetailIssue: asset.dividend_detail_issue,
       dividendYieldStatus: asset.dividend_yield_status || "数据不足",
       dividendYieldIssue: asset.dividend_yield_issue || null,
       dividendScopeStatus: asset.dividend_scope_status || "",
@@ -809,6 +811,7 @@
       <canvas id="price-chart"></canvas><p class="data-note" id="history-count"></p></div>`;
   }
   window.stockDetail = function stockDetailFromApi(asset) {
+    const part = (value,status) => ["暂无记录","方案待批准"].includes(status) ? escapeHtml(status) : `${dividendAmount(value)} <small>元/股</small>`;
     const year = escapeHtml(asset.dividendFiscalYear || "—");
     const yieldValue = numberOr(asset.yield);
     const missing = asset.dataStatus === "delayed" ? asset.dataIssue || "行情延迟" : "";
@@ -818,7 +821,7 @@
       detailMetric("股息率", yieldValue === null ? "—" : yieldValue.toFixed(2)+"%", `<span class="detail-meta">${year}年度</span>`, yieldValue === null ? asset.dividendYieldIssue || missing || "分红数据不足" : ""),
       detailMetric("最新财报报告期", escapeHtml(reportLabel(asset.period)), "", asset.reportIssue || (asset.period ? "" : "尚无已入库定期报告"))
     ];
-    overview.push(`<div class="metric-card dividend-card"><small>${year}年每股分红</small><div class="dividend-line"><span>已实施</span><strong>${dividendAmount(asset.implementedDividend)} <small>元/股</small></strong></div><div class="dividend-line"><span>已批准未实施</span><strong>${dividendAmount(asset.approvedDividend)} <small>元/股</small></strong></div>${detailIssue(asset.dividendYieldIssue)}${detailIssue(asset.dividendReferenceIssue)}</div>`);
+    overview.push(`<div class="metric-card dividend-card"><small>${year}年每股分红</small><div class="dividend-line"><span>已实施</span><strong>${part(asset.implementedDividend,asset.implementedDividendStatus)}</strong></div><div class="dividend-line"><span>已批准未实施</span><strong>${part(asset.approvedDividend,asset.approvedDividendStatus)}</strong></div>${detailIssue(asset.dividendDetailIssue || asset.dividendYieldIssue)}${detailIssue(asset.dividendReferenceIssue)}</div>`);
     const sourceRows = Array.isArray(asset.sources) ? asset.sources : [];
     const sourceList = sourceRows.map(row => {
       const href = safeExternalHref(row.document_url), title = escapeHtml(row.title || row.source_record_id);

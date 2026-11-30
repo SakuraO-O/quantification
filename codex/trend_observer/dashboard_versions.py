@@ -18,7 +18,7 @@ from .supabase_store import SupabaseStore
 from .total_return import stock_three_year_returns
 
 
-PUBLICATION_CALCULATION_VERSION = CALCULATION_VERSION + ":publication-20261123:review-v1"
+PUBLICATION_CALCULATION_VERSION = CALCULATION_VERSION + ":publication-20261123:review-v1:dividend-v2"
 
 
 CURRENT_SIGNAL_FIELDS = (
@@ -128,10 +128,15 @@ class DashboardPublisher:
                     and annual.get("status") not in ("待核对", "方案待批准"))
         result["dividend_scope_status"] = "全年已核验" if complete else "年度待确认"
         if not complete:
+            reason = ("分红方案待批准" if annual.get("status") == "方案待批准" else
+                      "分红方案或每股金额待核对" if annual.get("status") == "待核对" else "全年分红事项待确认")
             result.update(last_year_dividend=None, dividend_yield=None, dividend_yield_status="数据不足",
-                          dividend_yield_issue=result.get("dividend_yield_issue") or annual.get("status") or "年度分红事项尚未核齐")
+                          dividend_yield_issue=result.get("dividend_yield_issue") or reason)
+            if result.get("implemented_dividend_per_share") is not None or result.get("approved_dividend_per_share") is not None:
+                result["dividend_detail_issue"] = "已核验部分，" + reason
         elif annual.get("per_share") == 0:
             result.update(last_year_dividend=0, implemented_dividend_per_share=0, approved_dividend_per_share=0)
+            result.update(implemented_dividend_status="暂无记录", approved_dividend_status="暂无记录", dividend_detail_issue="全年已确认无现金分红")
             if signal.get("close") and signal["close"] > 0:
                 result.update(dividend_yield=0, dividend_yield_status="已计算", dividend_yield_issue=None)
         return result
@@ -346,6 +351,9 @@ class DashboardPublisher:
                         per_share=record.get("last_year_dividend"),
                         implemented_per_share=record.get("implemented_dividend_per_share"),
                         approved_per_share=record.get("approved_dividend_per_share"),
+                        implemented_status=record.get("implemented_dividend_status"),
+                        approved_status=record.get("approved_dividend_status"),
+                        detail_issue=record.get("dividend_detail_issue"),
                         status=record.get("dividend_yield_issue") or record.get("dividend_scope_status") or "待核对")
             records.append(record)
         assets_by_name = {asset["name"]: asset for asset in assets}

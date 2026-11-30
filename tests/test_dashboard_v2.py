@@ -41,7 +41,7 @@ class DashboardV2Test(unittest.TestCase):
         self.assertIn('["http:", "https:"].includes(url.protocol)', self.runtime)
         self.assertNotIn('href="${escapeHtml(row.document_url)}"', self.runtime)
         self.assertIn('safeBadge(asset.advice)', self.runtime)
-        self.assertIn('detailIssue(asset.dividendYieldIssue)', self.runtime)
+        self.assertIn('detailIssue(asset.dividendDetailIssue || asset.dividendYieldIssue)', self.runtime)
         self.assertIn('escapeHtml(assessment.report_period)', self.runtime)
         self.assertIn('escapeHtml(asset.dataIssue', self.runtime)
         self.assertIn('safeStatusCard("分红保障", profile.pillars[0])', self.runtime)
