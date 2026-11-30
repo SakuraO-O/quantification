@@ -37,6 +37,19 @@ const assets = [
   }
 ];
 
+test('dividend summary distinguishes an empty stage from zero and preserves verified parts',async({page})=>{
+  await mockBackend(page,{customAssets:[assets[0],{...assets[1],last_year_dividend:null,dividend_yield:null,
+    implemented_dividend_per_share:1,approved_dividend_per_share:0,implemented_dividend_status:'已核验',approved_dividend_status:'暂无记录',
+    dividend_yield_issue:'全年分红事项待确认',dividend_detail_issue:'已核验部分，全年分红事项待确认'}]});
+  await login(page);await page.locator('.tab[data-view="stock"]').click();
+  await expect(page.locator('#stock-body tr')).toHaveCount(1);
+  await expect(page.locator('#stock-body tr td').nth(4)).toContainText('—');
+  await page.locator('#stock-body tr').click();
+  await expect(page.locator('.dividend-card .dividend-line strong')).toHaveText(['1.0000 元/股','暂无记录']);
+  await expect(page.locator('.dividend-card')).toContainText('已核验部分，全年分红事项待确认');
+  await expect(page.locator('.dividend-card')).not.toContainText('0.0000');
+});
+
 function json(route, body, status = 200) {
   return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 }

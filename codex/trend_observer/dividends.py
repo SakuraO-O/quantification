@@ -27,7 +27,8 @@ def annual_dividend_summary(events: list[dict], trade_date: str | date, close, *
     result = {"dividend_fiscal_year": fiscal_year, "last_year_dividend": None,
               "dividend_yield": None, "dividend_yield_status": "数据不足",
               "dividend_yield_issue": "年报参考年度未找到已实施或已批准的分红",
-              "implemented_dividend_per_share": None, "approved_dividend_per_share": None}
+              "implemented_dividend_per_share": None, "approved_dividend_per_share": None,
+              "implemented_dividend_status": "待核对", "approved_dividend_status": "待核对"}
     if fiscal_year is None:
         result["dividend_yield_issue"] = "尚无可用完整年报，分红参考年度待核对"
         return result
@@ -142,10 +143,22 @@ def annual_dividend_summary(events: list[dict], trade_date: str | date, close, *
                 amount /= multiplier
         plans[identity] = (version, amount, bool(implemented))
     if not plans:
+        relevant = [e for e in events if str(e.get("report_period", ""))[:4] == str(fiscal_year)
+                    and e.get("is_current") is not False and not e.get("superseded_by_plan_key")
+                    and str(e.get("announcement_date") or e.get("approval_date") or e.get("ex_date") or "9999")[:10] <= day.isoformat()]
+        if not relevant:
+            result.update(implemented_dividend_status="暂无记录", approved_dividend_status="暂无记录")
+        elif all(e.get("event_stage") == "proposal" for e in relevant):
+            result.update(implemented_dividend_status="暂无记录", approved_dividend_status="方案待批准")
         return result
     implemented = sum((item[1] for item in plans.values() if item[2]), Decimal(0))
     approved = sum((item[1] for item in plans.values() if not item[2]), Decimal(0))
     total = implemented + approved
+    proposed = any(e.get("event_stage") == "proposal" and e.get("is_current") is not False
+                   and str(e.get("report_period", ""))[:4] == str(fiscal_year)
+                   and str(e.get("announcement_date") or "9999")[:10] <= day.isoformat() for e in events)
+    result.update(implemented_dividend_status="已核验" if any(p[2] for p in plans.values()) else "暂无记录",
+                  approved_dividend_status="已核验" if any(not p[2] for p in plans.values()) else "方案待批准" if proposed else "暂无记录")
     valid_close = _number(close) is not None and _number(close) > 0
     result.update(last_year_dividend=float(total), dividend_yield=calculate_dividend_yield(float(total), close) if valid_close else None,
                   implemented_dividend_per_share=float(implemented), approved_dividend_per_share=float(approved),

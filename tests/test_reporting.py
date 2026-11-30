@@ -105,6 +105,26 @@ class PublishedDividendCompletenessTest(unittest.TestCase):
         self.assertEqual(result["approved_dividend_per_share"], 2)
         self.assertEqual(result["dividend_yield"], 20)
 
+    def test_missing_cash_total_only_blocks_payout_not_dps_or_yield(self):
+        self.tables["dividend_events"] = [{"fiscal_year":2025,"report_period":"2025-12-31", "plan_key":"cash",
+            "event_stage":"implemented","announcement_date":"2026-06-18","ex_date":"2026-06-26",
+            "is_current":True,"verification_status":"verified", "cash_dividend_per_share":1,
+            "cash_dividend_total":None,"bonus_shares_per_share":0,"transfer_shares_per_share":0}]
+        result = self.publish_dividend()
+        self.assertEqual(result["last_year_dividend"],1)
+        self.assertEqual(result["dividend_yield"],10)
+        self.assertEqual(result["approved_dividend_status"],"暂无记录")
+        q=self.publisher._quarterly("stock",as_of="2026-11-27")["dividends"]["2025"]
+        self.assertEqual(q["per_share"],1)
+        self.assertIsNone(q["payout_ratio"])
+        self.assertEqual(q["payout_issue"],"现金分红总额缺失")
+        self.tables["dividend_year_reviews"]=[]
+        partial=self.publish_dividend()
+        self.assertIsNone(partial["last_year_dividend"])
+        self.assertIsNone(partial["dividend_yield"])
+        self.assertEqual(partial["implemented_dividend_per_share"],1)
+        self.assertEqual(partial["dividend_detail_issue"],"已核验部分，全年分红事项待确认")
+
     def test_source_failure_or_newer_source_period_is_not_labeled_as_undisclosed(self):
         self.publisher.store.get_watermark = lambda key: {"status":"failed", "last_success_at":"2026-11-26"}
         result = self.publisher._reporting_issues({"symbol":"sh600900"}, {"latest_financial_report_period":"2026-09-30", "dividend_reference_year":2025}, "2026-11-27")

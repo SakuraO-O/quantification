@@ -112,6 +112,7 @@ def _dividend_year(year: int, events: list[dict], review: dict | None, profit: D
     approved = Decimal(0)
     total = Decimal(0)
     has_amount = False
+    total_missing = False
     for event in plans.values():
         stage = event.get("event_stage")
         if stage == "proposal":
@@ -119,7 +120,7 @@ def _dividend_year(year: int, events: list[dict], review: dict | None, profit: D
             continue
         per_share = _decimal(event.get("cash_dividend_per_share"))
         cash_total = _decimal(event.get("cash_dividend_total"))
-        if per_share is None or cash_total is None or (stage == "approved" and not event.get("approval_basis")):
+        if per_share is None or per_share < 0 or (stage == "approved" and not event.get("approval_basis")):
             unresolved = True
             continue
         if stage == "implemented":
@@ -130,23 +131,30 @@ def _dividend_year(year: int, events: list[dict], review: dict | None, profit: D
             unresolved = True
             continue
         has_amount = True
-        total += cash_total
+        if cash_total is None or cash_total < 0:
+            total_missing = True
+        else:
+            total += cash_total
     complete = bool(review and review.get("status") == "complete" and review.get("source_document_id"))
     status = ("待核对" if unresolved else "方案待批准" if pending_approval
               else "已核验" if complete
               else "—（尚无具体方案）" if review and review.get("status") == "authorization_only"
               else "待确认")
     payout = None
-    if status == "已核验" and profit is not None and profit > 0:
+    payout_issue = None
+    if status == "已核验" and total_missing:
+        payout_issue = "现金分红总额缺失"
+    elif status == "已核验" and profit is not None and profit > 0:
         payout = float(total / profit * 100)
     elif status == "已核验" and (profit is None or profit <= 0):
-        status = "数据不足"
+        payout_issue = "归母净利润缺失" if profit is None else "归母净利润非正"
     show_amount = (has_amount or (complete and not pending_approval)) and not unresolved
     return {
         "per_share": float(implemented + approved) if show_amount else None,
         "implemented_per_share": float(implemented) if show_amount else None,
         "approved_per_share": float(approved) if show_amount else None,
         "payout_ratio": payout,
+        "payout_issue": payout_issue or (status if payout is None else None),
         "status": status,
         "unimplemented": approved > 0,
     }
