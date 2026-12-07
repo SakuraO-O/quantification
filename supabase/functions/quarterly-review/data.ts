@@ -51,19 +51,32 @@ export async function requestCalculation(admin: Admin, security: string) {
   return dispatchDataJob(admin, result.data);
 }
 
+async function objectHashes(admin: Admin, stocks: Array<Record<string, any>>) {
+  const hashes: Record<string, any> = {};
+  for (let offset = 0; offset < stocks.length; offset += 4) {
+    const batch = await Promise.all(stocks.slice(offset,offset+4).map(async stock => {
+      const result = await admin.rpc('data_hashes',{p_security:stock.security_id});
+      if (result.error || !result.data) throw new Error('data_read_failed');
+      return [stock.security_id,result.data] as const;
+    }));
+    for (const [id,hash] of batch) hashes[id]=hash;
+  }
+  return hashes;
+}
+
 export async function dataBundle(admin: Admin) {
   const reaped = await admin.rpc('data_reap');
   if (reaped.error) throw new Error('data_status_unknown');
-  const [stocks, financial, dividends, sources, overview, models, annual, hashes] = await Promise.all([
-    allRows(admin, 'securities', 'security_id,symbol,name,is_active,asset_type', 'security_id'),
+  const stocks = (await allRows(admin, 'securities', 'security_id,symbol,name,is_active,asset_type', 'security_id')).filter(s => s.is_active && s.asset_type === '股票');
+  const [financial, dividends, sources, overview, models, annual, hashes] = await Promise.all([
     allRows(admin, 'financial_data_records'), allRows(admin, 'data_dividend_records'),
     allRows(admin, 'data_source_records'), allRows(admin, 'data_source_overview', '*', 'security_id'),
     allRows(admin, 'data_detail_results', 'security_id,input_hashes,calculation_version,calculated_at,single_rows:payload->single_rows,annual_rows:payload->annual_rows', 'security_id'),
-    admin.rpc('review_annual_records'), admin.rpc('data_result_status'),
+    admin.rpc('review_annual_records'), objectHashes(admin,stocks),
   ]);
-  if (annual.error || hashes.error) throw new Error('data_read_failed');
+  if (annual.error) throw new Error('data_read_failed');
   const state = models.map(model => {
-    const actual = hashes.data?.[model.security_id] || {};
+    const actual = hashes[model.security_id] || {};
     const matches = (source: Record<string,any> | undefined) => {
       if (!source?.fact_id) return false;
       const row = financial.find(f => f.id === source.fact_id);

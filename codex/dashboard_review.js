@@ -63,6 +63,7 @@
   }
   async function load(quiet=false) {
     const sequence=++state.sequence;
+    state.loading=(state.loading||0)+1;
     if (!quiet) message('正在读取入库数据…');
     try {
       const bundle=await api('/data/bundle');
@@ -78,7 +79,7 @@
         api('/data/recalculate',{security_id:stock.security_id}).then(result=>{if (result.dispatch_error) message(result.dispatch_error,true);}).catch(error=>message(friendly(error),true));
       }
       return true;
-    } catch(error) {if(sequence===state.sequence) {state.statusUnknown=true;message('数据读取失败，当前状态暂未知。保留最近已知数据，请刷新重试。',true);if(state.tab==='sources'&&state.bundle)renderSources();}return false;}
+    } catch(error) {if(sequence===state.sequence) {state.statusUnknown=true;message('数据读取失败，当前状态暂未知。保留最近已知数据，请刷新重试。',true);if(state.tab==='sources'&&state.bundle)renderSources();}return false;}finally{state.loading--;}
   }
   function selectControl(name, label, options, value='') {
     return `<label>${label}<select data-dd-filter="${name}"><option value="">全部</option>${options.map(([key,text])=>`<option value="${escape(key)}" ${String(key)===String(value)?'selected':''}>${escape(text)}</option>`).join('')}</select></label>`;
@@ -454,7 +455,7 @@
   window.addEventListener('trend-dashboard-signed-out',()=>{state.loggedIn=false;state.visible=false;state.sequence++;state.detailSequence++;state.bundle=null;state.form=null;root.hidden=true;main.hidden=false;nav.hidden=true;drawer.close();modal.close();});
   auth.getAccessToken().then(token=>{if(token)signedIn();}).catch(()=>{});
   setInterval(async()=>{
-    if(!state.loggedIn||!state.visible||document.hidden||state.busy||state.form||drawer.open)return;
+    if(state.loading||!state.loggedIn||!state.visible||document.hidden||state.busy||state.form||drawer.open)return;
     if(modal.open&&sourceContext?.kind!=='overview')return;
     const context=sourceContext;
     if(context&&modal.open){context.top=modal.querySelector('.su-modal-body').scrollTop;context.expanded=[...modal.querySelectorAll('details[open][data-dd-history]')].map(d=>d.dataset.ddHistory);}
