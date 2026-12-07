@@ -11,13 +11,15 @@ const stable = (value: any): string => JSON.stringify(value && typeof value === 
 
 export async function allRows(admin: Admin, table: string, fields = '*', order = 'id') {
   const rows: Array<Record<string, any>> = [];
-  for (let offset = 0; ; offset += 500) {
+  for (let offset = 0; ; ) {
     let query = admin.from(table).select(fields).order(order);
     if (table === 'data_source_records' || table === 'data_source_overview') query = query.order('category');
-    const result = await query.range(offset, offset + 499);
+    const result = await query.range(offset, offset + 999);
     if (result.error) throw new Error('data_read_failed');
-    rows.push(...(result.data || []));
-    if ((result.data || []).length < 500) return rows;
+    const page=result.data || [];
+    rows.push(...page);
+    if (!page.length) return rows;
+    offset+=page.length;
   }
 }
 
@@ -67,7 +69,7 @@ export async function dataBundle(admin: Admin) {
   const stocks = (await allRows(admin, 'securities', 'security_id,symbol,name,is_active,asset_type', 'security_id')).filter(s => s.is_active && s.asset_type === '股票');
   // Keep one database read in flight: history pages and hashes compete for
   // the same constrained production database, even when each is small alone.
-  const financial = await allRows(admin, 'financial_data_records');
+  const financial = await allRows(admin, 'financial_data_records', 'id,security_id,symbol,name,report_period,report_year,metric_code,metric_name,metric_order,value,unit,period_type,version,is_current,verification_status,verified_at,created_at,source_document_id,revision_basis,content_hash');
   const dividends = await allRows(admin, 'data_dividend_records');
   const sources = await allRows(admin, 'data_source_records');
   const overview = await allRows(admin, 'data_source_overview', '*', 'security_id');
@@ -113,7 +115,7 @@ export async function dataBundle(admin: Admin) {
   if (!runtime.error && runtime.data?.current_version_id) {
     const version = await admin.from('dashboard_versions').select('dashboard_version_id,generated_at,payload')
       .eq('dashboard_version_id', runtime.data.current_version_id).eq('is_complete', true).maybeSingle();
-    if (!version.error && version.data) published = version.data;
+    if (!version.error && version.data) published = {...version.data,payload:{assets:(version.data.payload?.assets || []).map((asset:Record<string,any>) => ({security_id:asset.security_id,symbol:asset.symbol,data_detail_hashes:asset.data_detail_hashes}))}};
   }
   return {stocks: stocks.filter(s => s.is_active && s.asset_type === '股票'), financial, dividends,
           sources: sources.map(source => ({...source, request_params: Object.fromEntries(Object.entries(source.request_params || {}).filter(([key]) => ['symbol','security_id','report_period','adjustment','start','end'].includes(key)))})), overview, models: state, annual: annual.data || [], published};
