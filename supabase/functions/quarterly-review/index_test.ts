@@ -11,6 +11,12 @@ Deno.env.set('SUPABASE_SECRET_KEYS',JSON.stringify({default:'sb_secret_test'}));
 Deno.env.delete('REVIEW_GITHUB_TOKEN');Deno.env.delete('REVIEW_GITHUB_REPOSITORY');
 Deno.serve=((callback:typeof handler)=>{handler=callback;return {} as Deno.HttpServer;}) as typeof Deno.serve;
 let calls:Array<{url:URL,body:Record<string,unknown>}> = [], conflict=false, authFailure=false;
+let financialFailure = false;
+let dataTables: Record<string,Array<Record<string,unknown>>> = {};
+let dataRpc: Record<string,unknown> = {};
+let enqueueFailure = false;
+
+let financialRows: Array<Record<string, unknown>> = [];
 const job={job_id:'11111111-1111-1111-1111-111111111111',attempt_seq:2,state:'queued',lease_until:null,lease_token:'must-not-leak'};
 globalThis.fetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
   const url=new URL(input instanceof Request?input.url:String(input));
@@ -18,20 +24,44 @@ globalThis.fetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
   const body=JSON.parse(String(init?.body||'{}'));calls.push({url,body});
   const json=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json','Content-Range':'0-49/117'}});
   if(url.pathname==='/auth/v1/user')return authFailure?json({message:'expired'},401):json({id:'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',app_metadata:{}});
+  if (url.pathname.startsWith('/rest/v1/rpc/data_')) {
+    const name = url.pathname.split('/').at(-1)!;
+    if (name === 'data_enqueue' && enqueueFailure) return json({message:'queue unavailable'},500);
+    if (name === 'data_enqueue') return json({job_id:job.job_id,state:'queued'});
+    if (name === 'data_dispatch_claim') return json(dataRpc[name] ?? true);
+    return json(dataRpc[name] ?? null);
+  }
+  if (url.pathname === '/rest/v1/rpc/review_annual_records') return json([]);
+  if (url.pathname === '/rest/v1/rpc/dashboard_runtime_status') return json({});
+  const table = url.pathname.split('/').at(-1)!;
+  if (['securities','data_dividend_records','data_source_records','data_source_overview','data_detail_results','data_jobs'].includes(table)) {
+    const rows = dataTables[table] || [];
+    const offset = Number(url.searchParams.get('offset') || 0), limit = Number(url.searchParams.get('limit') || 500);
+    return json(url.searchParams.get('category') && table === 'data_source_overview' ? rows[0] || null : rows.slice(offset,offset+limit));
+  }
   if(url.pathname==='/rest/v1/rpc/review_reap')return json(null);
   if(url.pathname==='/rest/v1/rpc/review_overview')return json({pending_facts:0,pending_years:0,pending_publish:1,latest_job:job});
+  if(url.pathname==='/rest/v1/rpc/financial_save')return conflict?json({message:'financial_version_changed',code:'P0001'},400):json({item:{id:body.p_payload,security_id:'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'},replayed:false});
   if(url.pathname==='/rest/v1/rpc/review_command')return conflict?json({message:'review_version_changed',code:'P0001'},400):json(body.p_action==='publish'?job:[]);
   if(url.pathname==='/rest/v1/rpc/review_prepare_dispatch')return json(true);
   if(url.pathname==='/rest/v1/rpc/review_publish_dispatched')return json(null);
   if(url.pathname==='/rest/v1/rpc/review_item')return json({id:'11111111-1111-1111-1111-111111111111',security_id:'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'});
   if(url.pathname==='/rest/v1/rpc/review_history'||url.pathname==='/rest/v1/source_documents')return json([]);
   if(url.pathname==='/rest/v1/review_jobs')return json([{state:'cancelled',error:'worker_offline'}]);
+  if(url.pathname==='/rest/v1/financial_data_records') {
+    if (financialFailure) return json({message:'unavailable'}, 500);
+    const offset = Number(url.searchParams.get('offset') || 0);
+    const limit = Number(url.searchParams.get('limit') || 50);
+    const id = url.searchParams.get('id')?.replace(/^eq\./, '');
+    const rows = id ? financialRows.filter(row => row.id === id) : financialRows;
+    return json(rows.slice(offset, offset + limit));
+  }
   if(url.pathname==='/rest/v1/quarterly_review_records')return json([]);
   throw new Error(`Unmocked ${url.pathname}`);
 }) as typeof fetch;
 const module=await import('./index.ts');Deno.serve=oldServe;
 function request(path:string,body?:unknown,auth=true){return new Request('https://review-test.invalid/functions/v1/quarterly-review'+path,{method:body===undefined?'GET':'POST',headers:{...(auth?{Authorization:'Bearer local-test'}:{}),'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});}
-function reset(){calls=[];conflict=false;authFailure=false;}
+function reset(){calls=[];conflict=false;authFailure=false;financialFailure=false;financialRows=[];dataTables={};dataRpc={};enqueueFailure=false;}
 
 Deno.test('review requires login, with no business role gate',async()=>{
   reset();let response=await handler(request('/summary',undefined,false));assertEquals(response.status,401);await response.body?.cancel();
@@ -83,6 +113,152 @@ Deno.test('browser cannot forge local worker presence',async()=>{
   reset();const response=await handler(request('/heartbeat',{p_state:'online'}));assertEquals(response.status,400);await response.body?.cancel();
   assert(!calls.some(c=>c.url.pathname.endsWith('/review_heartbeat')));
 });
+
+Deno.test('financial records use all-metric facts, stable pages and current-only default', async () => {
+  reset();
+  const response = await handler(request('/financial/records?page=2&year=2025&metric=earnings_per_share'));
+  assertEquals(response.status, 200);
+  assertEquals((await response.json()).page, 2);
+  const url = calls.find(c => c.url.pathname.endsWith('/financial_data_records'))!.url;
+  assertEquals(url.searchParams.get('offset'), '100');
+  assertEquals(url.searchParams.get('limit'), '50');
+  assertEquals(url.searchParams.get('is_current'), 'eq.true');
+  assertEquals(url.searchParams.get('metric_code'), 'eq.earnings_per_share');
+  assertEquals(url.searchParams.get('report_year'), 'eq.2025');
+  assert(url.searchParams.get('order')!.includes('metric_order.asc'));
+});
+Deno.test('financial history and strict filters reject malformed input before querying', async () => {
+  reset();
+  const response = await handler(request('/financial/records?include_history=true&period_type=single_quarter&verification_status=candidate'));
+  assertEquals(response.status, 200); await response.body?.cancel();
+  const url = calls.find(c => c.url.pathname.endsWith('/financial_data_records'))!.url;
+  assertEquals(url.searchParams.get('is_current'), null);
+  assertEquals(url.searchParams.get('period_type'), 'eq.single_quarter');
+  for (const query of ['page=-1', 'page=1.2', 'metric=unknown', 'year=abc', 'security_id=bad', 'include_history=yes', 'period_type=bogus', 'verification_status=auto']) {
+    reset();
+    const invalid = await handler(request('/financial/records?' + query));
+    assertEquals(invalid.status, 400); await invalid.body?.cancel();
+    assert(!calls.some(c => c.url.pathname.endsWith('/financial_data_records')));
+  }
+});
+Deno.test('financial filters paginate real records and preserve query failures', async () => {
+  reset();
+  financialRows = Array.from({length: 501}, (_, i) => ({id: String(i), security_id: i === 500 ? 'second' : 'first', symbol: i === 500 ? 'sh600001' : 'sh600000', name: '测试', report_year: i === 500 ? 2023 : 2025}));
+  const response = await handler(request('/financial/filters'));
+  assertEquals(response.status, 200);
+  const body = await response.json();
+  assertEquals(body.stocks.length, 2); assertEquals(body.years, [2025, 2023]);
+  assertEquals(body.metrics.length, 14);
+  assertEquals(calls.filter(c => c.url.pathname.endsWith('/financial_data_records')).length, 2);
+  reset(); financialFailure = true;
+  const failed = await handler(request('/financial/records'));
+  assertEquals(failed.status, 500); assertEquals((await failed.json()).error, 'financial_records_failed');
+  reset(); authFailure = true;
+  const unauthorized = await handler(request('/financial/records'));
+  assertEquals(unauthorized.status, 401); await unauthorized.body?.cancel();
+  assert(!calls.some(c => c.url.pathname.endsWith('/financial_data_records')));
+});
+
+Deno.test('financial save binds the actor to login and returns version conflicts', async () => {
+  reset();
+  let response=await handler(request('/financial/save',{mode:'confirm',p_actor:'forged'}));
+  assertEquals(response.status,200);await response.body?.cancel();
+  const call=calls.find(c=>c.url.pathname.endsWith('/financial_save'))!;
+  assertEquals(call.body.p_actor,'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');
+  reset();conflict=true;
+  response=await handler(request('/financial/save',{mode:'edit'}));
+  assertEquals(response.status,409);assertEquals((await response.json()).error,'financial_version_changed');
+  reset();authFailure=true;
+  response=await handler(request('/financial/save',{mode:'confirm'}));
+  assertEquals(response.status,401);await response.body?.cancel();
+  assert(!calls.some(c=>c.url.pathname.endsWith('/financial_save')));
+});
+Deno.test('financial detail can read historical records with period-scoped sources and complete history', async () => {
+  reset();
+  const id='11111111-1111-1111-1111-111111111111';
+  financialRows=[{id,security_id:'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',report_period:'2025-06-30',metric_code:'roe',period_type:'single_quarter',version:1,is_current:false,value:'5.123456'}];
+  let response=await handler(request('/financial/detail/'+id));
+  assertEquals(response.status,200);
+  const data=await response.json();
+  assertEquals(data.item.is_current,false);assertEquals(data.item.value,'5.123456');
+  const history=calls.filter(c=>c.url.pathname.endsWith('/financial_data_records'))[1].url;
+  assertEquals(history.searchParams.get('period_type'),'eq.single_quarter');
+  const source=calls.find(c=>c.url.pathname.endsWith('/source_documents'))!.url;
+  assertEquals(source.searchParams.get('report_period'),'eq.2025-06-30');
+  reset();response=await handler(request('/financial/detail/'+id));
+  assertEquals(response.status,404);await response.body?.cancel();
+  reset();response=await handler(request('/financial/detail/invalid'));
+  assertEquals(response.status,400);await response.body?.cancel();
+});
+
+Deno.test('data bundle paginates all real facts and strips private request parameters',async()=>{
+  reset();
+  financialRows=Array.from({length:501},(_,i)=>({id:String(i),security_id:'sid',is_current:true}));
+  dataTables.securities=[{security_id:'sid',is_active:true,asset_type:'股票'},{security_id:'index',is_active:true,asset_type:'指数'}];
+  dataTables.data_source_records=[{id:'doc',request_params:{symbol:'sh600900',access_token:'private',password:'private'}}];
+  const response=await handler(request('/data/bundle'));assertEquals(response.status,200);
+  const result=await response.json();assertEquals(result.financial.length,501);assertEquals(result.stocks.length,1);
+  assertEquals(result.sources[0].request_params,{symbol:'sh600900'});assertEquals(result.published,null);
+  assertEquals(calls.filter(c=>c.url.pathname.endsWith('/financial_data_records')).length,2);
+});
+Deno.test('input version and evidence changes hide stale single-quarter results with ordered reasons',async()=>{
+  reset();
+  financialRows=[{id:'current',security_id:'sid',is_current:true,report_period:'2026-06-30',metric_code:'net_profit',period_type:'year_to_date',value:'300',unit:'CNY',version:2,verification_status:'candidate'}];
+  dataTables.data_detail_results=[{security_id:'sid',input_hashes:{financial:'old'},single_rows:[{period:'2026-06-30',cells:{net_profit:{value:200,source:{fact_id:'current',fact_version:1},inputs:[{period:'2026-06-30',metric:'net_profit',missing_reason:'本期缺失',unverified_reason:'待核实'},{period:'2026-03-31',metric:'net_profit',missing_reason:'缺前值',unverified_reason:'前期待核实'}]}}}]}];
+  dataRpc.data_result_status={sid:{financial:'new'}};
+  let response=await handler(request('/data/bundle'));let result=await response.json();
+  assertEquals(result.models[0].single_rows[0].cells.net_profit.value,null);
+  assertEquals(result.models[0].single_rows[0].cells.net_profit.reason,'待核实');
+  financialRows[0].verification_status='verified';
+  response=await handler(request('/data/bundle'));result=await response.json();
+  assertEquals(result.models[0].single_rows[0].cells.net_profit.reason,'缺前值');
+});
+Deno.test('market query validates inclusive real dates and forwards source and page',async()=>{
+  reset();dataRpc.data_market_records={items:[{m:{raw_close:10,close:9.9,volume_unit:null}}],total:1};
+  let response=await handler(request('/data/market?start=2026-11-30&end=2026-12-06&page=2&source=tencent'));
+  assertEquals(response.status,200);assertEquals((await response.json()).total,1);
+  const call=calls.find(c=>c.url.pathname.endsWith('/data_market_records'))!;
+  assertEquals(call.body.p_start,'2026-11-30');assertEquals(call.body.p_end,'2026-12-06');assertEquals(call.body.p_page,2);assertEquals(call.body.p_source,'tencent');
+  for(const query of ['start=2026-02-30','start=2026-12-07&end=2026-12-06','page=-1','security_id=bad']) {
+    reset();response=await handler(request('/data/market?'+query));assertEquals(response.status,400);await response.body?.cancel();
+    assert(!calls.some(c=>c.url.pathname.endsWith('/data_market_records')));
+  }
+});
+Deno.test('source retry persists unknown dispatch once and cannot use Wind checks',async()=>{
+  reset();dataTables.data_source_overview=[{state:'failed'}];
+  const body={security_id:'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',category:'financial'};
+  let response=await handler(request('/data/retry',body));assertEquals(response.status,200);
+  let result=await response.json();assertEquals(result.dispatch_error,'来源任务执行服务尚未配置');
+  assertEquals(calls.find(c=>c.url.pathname.endsWith('/data_enqueue'))!.body.p_operation,'fetch');
+  assert(calls.some(c=>c.url.pathname.endsWith('/data_dispatch_failed')));
+  assert(!calls.some(c=>c.url.pathname.includes('/review_command')));
+  reset();dataTables.data_source_overview=[{state:'running'}];dataRpc.data_dispatch_claim=false;
+  response=await handler(request('/data/retry',body));result=await response.json();assertEquals(response.status,200);assertEquals(result.dispatch_error,undefined);
+  assert(!calls.some(c=>c.url.pathname.endsWith('/data_dispatch_failed')));
+});
+Deno.test('check requires a paused account and task history never requests worker leases',async()=>{
+  reset();const body={security_id:'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',category:'dividend'};
+  dataTables.data_source_overview=[{state:'normal'}];let response=await handler(request('/data/check',body));assertEquals(response.status,400);await response.body?.cancel();
+  reset();dataTables.data_source_overview=[{state:'paused'}];response=await handler(request('/data/check',body));assertEquals(response.status,200);await response.body?.cancel();
+  assertEquals(calls.find(c=>c.url.pathname.endsWith('/data_enqueue'))!.body.p_operation,'check');
+  reset();response=await handler(request('/data/source?security_id='+body.security_id+'&category=dividend'));assertEquals(response.status,200);await response.body?.cancel();
+  const query=calls.find(c=>c.url.pathname.endsWith('/data_jobs'))!.url;
+  assert(!query.searchParams.get('select')!.includes('lease'));
+});
+Deno.test('a committed fact remains saved when follow-up calculation scheduling fails',async()=>{
+  reset();enqueueFailure=true;
+  const response=await handler(request('/financial/save',{mode:'edit'}));assertEquals(response.status,200);
+  const result=await response.json();assertEquals(result.replayed,false);assertEquals(result.calculation.error,'data_calculation_enqueue_failed');
+});
+Deno.test('profit invalidation retains independently verified per-share amounts and yield',()=>{
+  const amount='annual:sid:2025',profit='financial:sid:2025-12-31:net_profit';
+  const original={security_id:'sid',dividend_yield:5,last_year_dividend:0.5,review_field_dependencies:{dividend_yield:[amount],last_year_dividend:[amount]},quarterly:{review_contract:1,annual:{per_share:0.5,payout_ratio:50,review_field_dependencies:{per_share:[amount],payout_ratio:[amount,profit]}}}};
+  const [asset]=applyReviewInvalidations([original],{invalidations:[{security_id:'sid',object_key:profit}]});
+  assertEquals(asset.dividend_yield,5);assertEquals(asset.last_year_dividend,0.5);
+  const annual=(asset.quarterly as {annual:{per_share:number,payout_ratio:null}}).annual;
+  assertEquals(annual.per_share,0.5);assertEquals(annual.payout_ratio,null);
+});
+
 Deno.test('restore review test process boundaries',()=>{
   globalThis.fetch=oldFetch;names.forEach((n,i)=>oldEnv[i]===undefined?Deno.env.delete(n):Deno.env.set(n,oldEnv[i]!));
 });

@@ -97,6 +97,58 @@ def dividend_frame():
 
 
 class FundamentalSourceTest(unittest.TestCase):
+    def test_source_refresh_keeps_independent_period_fact_current(self):
+        asset = next(item for item in active_assets() if item["symbol"] == "sh600900")
+        store = MemoryStore()
+        sync = FundamentalSynchronizer(store)
+        sync._write_finance(asset, finance_frame())
+        annual = next(row for row in store.tables["financial_facts"]
+                      if row["metric_code"] == "earnings_per_share" and str(row["report_period"]) == "2025-12-31")
+        single = dict(annual, financial_fact_id="independent", period_type="single_quarter",
+                      value=0.7, version=2, verification_status="verified")
+        store.tables["financial_facts"].append(single)
+        revised = finance_frame()
+        revised.loc[1, "EPSJB"] = 2.4
+        sync._write_finance(asset, revised)
+        self.assertTrue(single["is_current"])
+        self.assertEqual(single["value"], 0.7)
+        current = [row for row in store.tables["financial_facts"]
+                   if row["metric_code"] == "earnings_per_share" and str(row["report_period"]) == "2025-12-31" and row["is_current"]]
+        self.assertEqual(len(current), 2)
+        self.assertEqual(next(row["version"] for row in current if row["period_type"] == "annual"), 3)
+        latest = next(row for row in current if row["period_type"] == "annual")
+        document = next(row for row in store.tables["source_documents"] if row["source_document_id"] == latest["source_document_id"])
+        evidence = next(row for row in document["normalized_facts"] if row["metric_code"] == "earnings_per_share")
+        self.assertEqual(evidence["value"], str(latest["value"]))
+        self.assertEqual(evidence["period_type"], "annual")
+
+    def test_official_writer_scopes_current_fact_and_keeps_global_versions(self):
+        from types import SimpleNamespace
+        from codex.trend_observer.corporate import CorporateDisclosureWriter, SourceDocument, FinancialFact
+        asset = next(item for item in active_assets() if item["symbol"] == "sh600900")
+        store = MemoryStore()
+        period = date(2025, 6, 30)
+        document = SourceDocument("formal", "report-1", "半年报", "semi_annual_report",
+                                  date(2025, 8, 1), b"original", report_period=period)
+        def adapter(doc, facts):
+            return SimpleNamespace(list_documents=lambda *args: [doc],
+                                   parse_financial_facts=lambda *args: facts,
+                                   parse_industry_metrics=lambda *args: [])
+        writer = CorporateDisclosureWriter(store)
+        writer.ingest(asset, adapter(document, [
+            FinancialFact(period, "roe", 12, "percent", "year_to_date", date(2025, 8, 1)),
+            FinancialFact(period, "roe", 5, "percent", "single_quarter", date(2025, 8, 1)),
+        ]))
+        correction = SourceDocument("formal", "report-2", "单季依据", "semi_annual_report",
+                                    date(2025, 8, 2), b"correction", report_period=period)
+        writer.ingest(asset, adapter(correction, [
+            FinancialFact(period, "roe", 6, "percent", "single_quarter", date(2025, 8, 2)),
+        ]))
+        current = [row for row in store.tables["financial_facts"] if row["is_current"]]
+        self.assertEqual(len(current), 2)
+        self.assertEqual(next(row["value"] for row in current if row["period_type"] == "year_to_date"), 12)
+        self.assertEqual(next(row["version"] for row in current if row["period_type"] == "single_quarter"), 3)
+
     def test_same_report_period_is_imported_once_across_source_labels(self):
         asset = next(item for item in active_assets() if item["symbol"] == "sh600900")
         store = MemoryStore()

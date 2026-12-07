@@ -18,9 +18,13 @@ def bind_dependencies(payload, security_id, events):
                 deps = [financial(year, quarter, metric)]
                 if metric in AMOUNTS and quarter > 1:
                     deps.append(financial(year, quarter - 1, metric))
+                if cell.get("source", {}).get("period_type") == "quarter_end":
+                    deps[0] += ":quarter_end"
                 bind(cell, deps, ["value"])
             q = column.get("year_quarter") or 4
             deps = [financial(year, q, metric)]
+            if column["quarters"][q - 1].get("source", {}).get("period_type") == "quarter_end":
+                deps[0] += ":quarter_end"
             bind(column, deps, ["year_value"])
             bind(column["comparison"], deps + [financial(year-1, q, metric)], ["value"])
     for year, dividend in payload.get("dividends", {}).items():
@@ -28,6 +32,11 @@ def bind_dependencies(payload, security_id, events):
         deps += [f"dividend:{security_id}:{event.get('plan_key') or event.get('announcement_id')}"
                  for event in events if str(event.get("fiscal_year")) == year]
         bind(dividend, deps, ["per_share", "implemented_per_share", "approved_per_share", "payout_ratio"])
+        amount_dependencies = [dependency for dependency in deps if dependency != financial(int(year), 4, "net_profit")]
+        dividend["review_field_dependencies"] = {
+            **{key: amount_dependencies for key in ("per_share", "implemented_per_share", "approved_per_share")},
+            "payout_ratio": deps,
+        }
     top = payload.get("top", {})
     period = top.get("report_period_date")
     if period:

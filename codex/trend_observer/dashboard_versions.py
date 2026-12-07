@@ -8,7 +8,7 @@ from contextlib import nullcontext
 import pandas as pd
 
 from .config import ASSETS, MARKET_TIMEZONE, STYLE_COMPASS_PAIRS
-from .dividends import annual_dividend_summary
+from .dividends import annual_dividend_summary, reviewed_annual_dividend_summary
 from .ingestion import CALCULATION_VERSION
 from .quarterly import build_quarterly
 from .reporting import reporting_metadata, available_documents, day
@@ -18,7 +18,7 @@ from .supabase_store import SupabaseStore
 from .total_return import stock_three_year_returns
 
 
-PUBLICATION_CALCULATION_VERSION = CALCULATION_VERSION + ":publication-20261123:review-v1:dividend-v2"
+PUBLICATION_CALCULATION_VERSION = CALCULATION_VERSION + ":publication-20261123:review-v1:dividend-v2:data-details-v1"
 
 
 CURRENT_SIGNAL_FIELDS = (
@@ -58,13 +58,13 @@ class DashboardPublisher:
         filters = {"security_id": f"eq.{sid}"}
         facts = self.store.select(
             "financial_facts",
-            select="report_period,metric_code,value,period_type,announcement_date,source_document_id,is_current,verification_status",
+            select="financial_fact_id,report_period,metric_code,value,unit,period_type,version,review_data,announcement_date,source_document_id,is_current,verification_status",
             filters=filters | {"is_current": "eq.true"},
             order="report_period.asc,metric_code.asc",
         )
         events = self.store.select(
             "dividend_events",
-            select="report_period,fiscal_year,announcement_id,plan_key,event_stage,cash_dividend_per_share,cash_dividend_total,approval_basis,approval_date,ex_date,announcement_date,source_document_id,is_current,verification_status",
+            select="report_period,fiscal_year,announcement_id,plan_key,event_stage,cash_dividend_per_share,cash_dividend_total,approval_basis,approval_date,ex_date,announcement_date,source_document_id,is_current,verification_status,review_data",
             filters=filters | {"is_current": "eq.true"},
         )
         documents = self.store.select(
@@ -74,7 +74,7 @@ class DashboardPublisher:
         )
         reviews = self.store.select(
             "dividend_year_reviews",
-            select="fiscal_year,status,source_document_id",
+            select="fiscal_year,status,source_document_id,zero_confirmed,evidence_scope",
             filters=filters,
         )
         metadata = reporting_metadata(facts, documents, as_of) if as_of else {}
@@ -119,32 +119,21 @@ class DashboardPublisher:
         if not self._dividend_history_current(asset, signal["trade_date"]):
             return result
         events = self.store.select("dividend_events",
-            select="fiscal_year,report_period,plan_key,version,event_stage,cash_dividend_per_share,announcement_id,announcement_date,approval_date,approval_basis,ex_date,bonus_shares_per_share,transfer_shares_per_share,share_basis_date,verification_status,superseded_by_plan_key,is_current",
+            select="fiscal_year,report_period,plan_key,version,event_stage,cash_dividend_per_share,announcement_id,announcement_date,approval_date,approval_basis,ex_date,bonus_shares_per_share,transfer_shares_per_share,share_basis_date,verification_status,review_data,superseded_by_plan_key,is_current",
             filters={"security_id": f"eq.{asset['security_id']}", "report_period": "not.is.null"})
-        result = annual_dividend_summary(events, signal["trade_date"], signal.get("close"), fiscal_year=year)
         annual = record["quarterly"].get("dividends", {}).get(str(year), {})
-        complete = (record["quarterly"].get("dividend_year_complete", {}).get(str(year))
-                    and annual.get("per_share") is not None
-                    and annual.get("status") not in ("待核对", "方案待批准"))
-        result["dividend_scope_status"] = "全年已核验" if complete else "年度待确认"
-        if not complete:
-            reason = ("分红方案待批准" if annual.get("status") == "方案待批准" else
-                      "分红方案或每股金额待核对" if annual.get("status") == "待核对" else "全年分红事项待确认")
-            result.update(last_year_dividend=None, dividend_yield=None, dividend_yield_status="数据不足",
-                          dividend_yield_issue=result.get("dividend_yield_issue") or reason)
-            if result.get("implemented_dividend_per_share") is not None or result.get("approved_dividend_per_share") is not None:
-                result["dividend_detail_issue"] = "已核验部分，" + reason
-        elif annual.get("per_share") == 0:
-            result.update(last_year_dividend=0, implemented_dividend_per_share=0, approved_dividend_per_share=0)
-            result.update(implemented_dividend_status="暂无记录", approved_dividend_status="暂无记录", dividend_detail_issue="全年已确认无现金分红")
-            if signal.get("close") and signal["close"] > 0:
-                result.update(dividend_yield=0, dividend_yield_status="已计算", dividend_yield_issue=None)
-        return result
+        complete_year = bool(record["quarterly"].get("dividend_year_complete", {}).get(str(year)))
+        return reviewed_annual_dividend_summary(events, complete_year, annual, signal["trade_date"], signal.get("close"), year)
 
     def _dividend_history_current(self, asset: dict, trade_date: str) -> bool:
         watermark = getattr(self.store, "get_watermark", lambda _key: None)(
             f"fundamentals:CN:{asset['symbol']}:eastmoney"
         )
+        lookup = getattr(self.store, "data_source_state", None)
+        if callable(lookup):
+            category_state = lookup(asset["security_id"], "dividend")
+            if category_state:
+                watermark = category_state | {"status": "normal" if category_state["state"] == "normal" else category_state["state"]}
         last_success = (watermark or {}).get("last_success_at")
         return bool(
             watermark and watermark.get("status") == "normal" and last_success
@@ -154,6 +143,11 @@ class DashboardPublisher:
     def _reporting_issues(self, asset: dict, metadata: dict, trade_date: str) -> dict:
         watermark = getattr(self.store, "get_watermark", lambda _key: None)(
             f"fundamentals:CN:{asset['symbol']}:eastmoney") or {}
+        lookup = getattr(self.store, "data_source_state", None)
+        if callable(lookup) and asset.get("security_id"):
+            category_state = lookup(asset["security_id"], "financial")
+            if category_state:
+                watermark = category_state | {"status":category_state["state"]}
         latest = day(metadata.get("latest_financial_report_period"))
         source_latest = day(watermark.get("source_latest_date"))
         cutoff = day(trade_date)
@@ -355,6 +349,18 @@ class DashboardPublisher:
                         approved_status=record.get("approved_dividend_status"),
                         detail_issue=record.get("dividend_detail_issue"),
                         status=record.get("dividend_yield_issue") or record.get("dividend_scope_status") or "待核对")
+            if asset["asset_type"] == "股票":
+                year = record.get("dividend_reference_year")
+                dividend = record.get("quarterly", {}).get("dividends", {}).get(str(year), {})
+                amount_dependencies = dividend.get("review_field_dependencies", {}).get("per_share", [])
+                all_dividends = sorted({dependency for row in record.get("quarterly", {}).get("dividends", {}).values()
+                                        for dependency in row.get("review_dependencies", []) if dependency.startswith("dividend:")})
+                record["review_field_dependencies"] = {
+                    **{key: amount_dependencies for key in ("last_year_dividend", "dividend_yield", "implemented_dividend_per_share", "approved_dividend_per_share")},
+                    "total_return_3y": all_dividends,
+                }
+            if asset["asset_type"] == "股票" and callable(getattr(self.store, "data_detail_hashes", None)):
+                record["data_detail_hashes"] = self.store.data_detail_hashes(asset["security_id"])
             records.append(record)
         assets_by_name = {asset["name"]: asset for asset in assets}
         allocation = self._allocation()

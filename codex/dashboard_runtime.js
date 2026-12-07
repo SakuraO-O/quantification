@@ -114,7 +114,9 @@
     badge.title = source === "api"
       ? "数据来自已鉴权的 Supabase Edge API"
       : "未配置 API 或认证信息时使用内嵌 Mock，便于本地预览";
-    const parts = source === "api" ? [] : [badge];
+    const navigation = meta.querySelector(".dd-navigation");
+    const parts = navigation ? [navigation] : [];
+    if (source !== "api") parts.push(badge);
     if (source !== "api") publicationPacket = null;
     if (source === "api") {
       const logout = document.createElement("button");

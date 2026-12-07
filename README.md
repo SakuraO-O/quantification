@@ -257,3 +257,14 @@ python -B -m codex.trend_observer.verification --wind-cli /absolute/path/to/wind
 trend-v2.3.0为本轮开始前已发布的计算基线；本轮股票区间涨幅等改动升级至trend-v2.4.0，仍需后续统一重算、重新发布快照和页面，本地修改不代表已上线。
 
 仍待明确：文档3.4中的PE窗口及相等样本统计规则继续保留原实现；投资建议未覆盖“长期上升、中期修复、PE百分位低于35%”的有效组合，目前沿用原有“仅持有”兜底，不额外增加买入建议。
+
+
+### 数据明细维护（2026-12-07本地开发）
+
+登录后从顶部「数据明细」进入财报、分红、行情、来源与更新。原「季度核实」独立工作台UI由此替换；Wind核实后端、离线接管和云端发布服务保留。新接口均位于`quarterly-review`且沿用登录鉴权；SQL仅授权服务端角色。
+
+- 读取：`GET /data/bundle`完整分页汇总事实/来源/年度及Python结果，`GET /data/market`按股票/起止日期/来源分页，`GET /data/source`读取单对象任务历史。财报历史沿用`/financial/detail/{id}`及`/financial/records`。
+- 维护：`POST /financial/save`、`/dividend/save`及`/dividend/annual`在数据库原子校验实际版本、任务状态、单位和可用依据。数值编辑保留历史；全年零分红须有预先保存的明确全年证据。单季ROE没有完整未年化、加权与修订依据时显示缺口。
+- 执行：`POST /data/retry`、`/data/check`及`/data/recalculate`创建真实数据库任务；`data_details.yml`使用现有`REVIEW_GITHUB_TOKEN/REVIEW_GITHUB_REPOSITORY/REVIEW_GITHUB_REF`派发配置和`SUPABASE_URL/SUPABASE_SECRET_KEY`执行。每5分钟只处理真实到期任务，无任务跳过安装；本地相同入口为`python -m codex.trend_observer.cli data-drain [--data-job UUID]`。来源任务不发送通知、不执行Wind核实或云端发布；连接检查不写事实和成功时间。
+
+本期8个新增迁移按`20261206010000`至`20261207050000`顺序执行；确认迁移可用后更新Python任务与Edge，最后发布页面。已有`trend-v2.4.0`历史迁移/全量重抓不属于本期步骤。新快照使用`:data-details-v1`发布计算标识及独立字段依赖，须由更新后的Python生成；缺来源元数据如实显示。生产验收须在迁移、接口、任务及页面部署后运行`scripts/verify_dashboard_production.mjs`并核对同一版本。

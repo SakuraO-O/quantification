@@ -86,6 +86,8 @@ class SupabaseStore:
 
     def _request(self, method: str, path: str, *, params: dict | None = None, data: Any = None, headers: dict | None = None) -> Any:
         merged_headers = self.headers | (headers or {})
+        if getattr(self, "data_job_context", None):
+            merged_headers["x-data-job"], merged_headers["x-data-lease"] = self.data_job_context
         response = self.session.request(
             method,
             f"{self.settings.url}{path}",
@@ -399,3 +401,10 @@ class SupabaseStore:
             },
             "dispatch_key",
         )
+
+    def data_detail_hashes(self, security: str) -> dict:
+        return self.rpc("data_hashes", {"p_security": security})
+
+    def data_source_state(self, security: str, category: str) -> dict | None:
+        rows = self.select("data_source_objects", filters={"security_id": f"eq.{security}", "category": f"eq.{category}"}, limit=1)
+        return rows[0] if rows else None

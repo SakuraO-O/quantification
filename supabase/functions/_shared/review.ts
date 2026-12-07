@@ -20,7 +20,15 @@ export function applyReviewInvalidations(assets: Array<Record<string, unknown>>,
       if (!node || typeof node !== 'object') return node;
       const result: Record<string, unknown> = {};
       for (const [key, value] of Object.entries(node)) result[key] = visit(value);
-      if (Array.isArray(result.review_dependencies) && result.review_dependencies.some(k => keys.has(String(k)))) {
+      const fieldDependencies = result.review_field_dependencies as Record<string, string[]> | undefined;
+      if (fieldDependencies) {
+        for (const [field, dependencies] of Object.entries(fieldDependencies)) {
+          if (Array.isArray(dependencies) && dependencies.some(key => keys.has(key))) {
+            result[field] = null;
+            if (field === 'payout_ratio') result.payout_issue = '年报利润或全年分红依据已变化，等待重算';
+          }
+        }
+      } else if (Array.isArray(result.review_dependencies) && result.review_dependencies.some(k => keys.has(String(k)))) {
         for (const key of (result.review_values || []) as string[]) result[key] = null;
         result.status = '更新待确认';
         result.reason = '原依据已变化，等待核实和更新看板';
@@ -32,11 +40,18 @@ export function applyReviewInvalidations(assets: Array<Record<string, unknown>>,
     if (!(original.quarterly as Record<string, unknown>)?.review_contract) asset.quarterly = null;
     // Derived list conclusions depend on financial/dividend inputs and are not
     // independently recalculated by Edge. Hide until the next Python snapshot.
-    for (const key of ['fundamental_assessment','dividend_yield','last_year_dividend','implemented_dividend_per_share',
-      'approved_dividend_per_share','total_return_3y','fundamental_status','dividend_safety_status']) (asset as Record<string, unknown>)[key] = null;
-    asset.dividend_yield_status = '更新待确认';
-    asset.dividend_yield_issue = asset.review_issue;
-    asset.total_return_3y_status = '更新待确认';
+    const fieldDependencies = original.review_field_dependencies as Record<string, string[]> | undefined;
+    const derivedFields = ['dividend_yield','last_year_dividend','implemented_dividend_per_share','approved_dividend_per_share','total_return_3y'];
+    for (const field of derivedFields) {
+      const affected = !fieldDependencies || (fieldDependencies[field] || []).some(key => keys.has(key));
+      if (!affected) continue;
+      asset[field] = null;
+      if (field === 'dividend_yield') {
+        asset.dividend_yield_status = '更新待确认';asset.dividend_yield_issue = asset.review_issue;
+      }
+      if (field === 'total_return_3y') asset.total_return_3y_status = '更新待确认';
+    }
+    for (const field of ['fundamental_assessment','fundamental_status','dividend_safety_status']) asset[field] = null;
     const quarterly = asset.quarterly as Record<string, unknown> | null;
     if (quarterly?.dividend_year_complete) {
       const complete = {...quarterly.dividend_year_complete as Record<string, unknown>};

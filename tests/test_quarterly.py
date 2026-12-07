@@ -50,6 +50,48 @@ class QuarterlyTest(unittest.TestCase):
         self.assertEqual(result["metrics"]["asset_liability_ratio"]["years"][-1]["quarters"][1]["value"], 30)
         self.assertEqual(result["top"]["payout_year"], 2025)
 
+    def test_independent_roe_does_not_replace_published_cumulative_series(self):
+        cumulative = fact("2026-06-30", "roe", 12)
+        single = dict(fact("2026-06-30", "roe", 5), period_type="single_quarter")
+        for rows in ([cumulative, single], [single, cumulative]):
+            result = build_quarterly(rows, [], self.docs, [])
+            self.assertEqual(result["metrics"]["roe"]["years"][-1]["quarters"][1]["value"], 12)
+
+    def test_quarter_end_precedence_and_dependency_do_not_reuse_verified_legacy_ratio(self):
+        from codex.trend_observer.review_dependencies import bind_dependencies
+        legacy = fact("2026-06-30", "asset_liability_ratio", 30)
+        point = dict(fact("2026-06-30", "asset_liability_ratio", 40), period_type="quarter_end")
+        for rows in ([legacy, point], [point, legacy]):
+            result = bind_dependencies(build_quarterly(rows, [], self.docs, []), "sid", [])
+            column = result["metrics"]["asset_liability_ratio"]["years"][-1]
+            self.assertEqual(column["quarters"][1]["value"], 40)
+            self.assertEqual(column["quarters"][1]["review_dependencies"],
+                             ["financial:sid:2026-06-30:asset_liability_ratio:quarter_end"])
+            self.assertEqual(column["review_dependencies"], column["quarters"][1]["review_dependencies"])
+        pending = dict(point, verification_status="candidate")
+        for rows in ([legacy, pending], [pending, legacy]):
+            result = build_quarterly(rows, [], self.docs, [])
+            self.assertIsNone(result["metrics"]["asset_liability_ratio"]["years"][-1]["quarters"][1]["value"])
+
+    def test_current_and_previous_verification_causes_preserve_priority_and_input_versions(self):
+        q1 = dict(fact("2026-03-31", "net_profit", 100), financial_fact_id="q1", unit="CNY")
+        q2 = dict(fact("2026-06-30", "net_profit", 300), financial_fact_id="q2", unit="CNY")
+        pending = dict(q1, verification_status="candidate")
+        result = build_quarterly([pending, q2], [], self.docs, [])
+        cell = result["metrics"]["net_profit"]["years"][-1]["quarters"][1]
+        self.assertIsNone(cell["value"])
+        self.assertEqual(cell["reason"], "前期累计值待核实")
+        result = build_quarterly([pending, dict(q2, verification_status="candidate")], [], self.docs, [])
+        self.assertEqual(result["metrics"]["net_profit"]["years"][-1]["quarters"][1]["reason"], "该指标尚未核验")
+        result = build_quarterly([dict(q1, value=120, version=2), q2], [], self.docs, [])
+        cell = result["metrics"]["net_profit"]["years"][-1]["quarters"][1]
+        self.assertEqual(cell["value"], 180)
+        self.assertEqual(cell["minus_source"]["fact_id"], "q1")
+        self.assertEqual(cell["minus_source"]["fact_version"], 2)
+        result = build_quarterly([dict(q1, review_data={"revision_basis":"original_report"}),
+                                  dict(q2, review_data={"revision_basis":"latest_available"})], [], self.docs, [])
+        self.assertIsNone(result["metrics"]["net_profit"]["years"][-1]["quarters"][1]["value"])
+
     def test_missing_prior_and_nonpositive_yoy_are_not_invented(self):
         facts = [
             fact("2025-06-30", "net_profit", 0),
@@ -119,7 +161,8 @@ class QuarterlyTest(unittest.TestCase):
         pending = build_quarterly(facts, [], self.docs, [])["dividends"]["2025"]
         self.assertIsNone(pending["per_share"])
         self.assertIsNone(pending["payout_ratio"])
-        review = [{"fiscal_year": 2025, "status": "complete", "source_document_id": "report"}]
+        review = [{"fiscal_year": 2025, "status": "complete", "source_document_id": "report",
+                   "zero_confirmed": True, "evidence_scope": {"full_year": True, "cash_dividend_conclusion": "zero"}}]
         complete = build_quarterly(facts, [], self.docs, review)["dividends"]["2025"]
         self.assertEqual(complete["per_share"], 0)
         self.assertEqual(complete["payout_ratio"], 0)

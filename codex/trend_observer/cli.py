@@ -17,7 +17,8 @@ from .supabase_store import SupabaseStore
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="趋势观察台数据管道。")
-    parser.add_argument("command", choices=("begin-batch", "retry-morning-publication", "sync-security-metadata", "bootstrap", "sync-market", "sync-valuation", "sync-fundamentals", "rebuild-gem100", "rebuild-manual-index", "publish-dashboard", "review-publish", "dispatch-feishu"))
+    parser.add_argument("command", choices=("data-drain", "begin-batch", "retry-morning-publication", "sync-security-metadata", "bootstrap", "sync-market", "sync-valuation", "sync-fundamentals", "rebuild-gem100", "rebuild-manual-index", "publish-dashboard", "review-publish", "dispatch-feishu"))
+    parser.add_argument("--data-job")
     parser.add_argument("--review-job")
     parser.add_argument("--review-attempt", type=int)
     parser.add_argument("--phase", choices=("morning", "evening", "manual"), default="manual")
@@ -64,7 +65,10 @@ def main(argv=None):
     if tracked:
         store.record_batch_task(batch_id, task, "running")
     try:
-        if args.command == "begin-batch":
+        if args.command == "data-drain":
+            from .data_details import drain_jobs
+            drain_jobs(store, args.data_job)
+        elif args.command == "begin-batch":
             tasks_by_phase = {
                 "morning": ["sync-market:CN", "sync-market:HK", "sync-market:US", "sync-valuation:HK", "sync-valuation:US", "sync-fundamentals:all"],
                 "evening": ["sync-market:CN", "sync-valuation:CN"],

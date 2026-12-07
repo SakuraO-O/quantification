@@ -7,7 +7,7 @@ remain pending until an explicit confirmation writes ``confirmed``.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from typing import Iterable, Protocol
 
@@ -83,12 +83,19 @@ class CorporateDisclosureWriter:
             )
             source_document_id = rows[0]["source_document_id"]
             for fact in adapter.parse_financial_facts(document):
+                if fact.metric_code in ("asset_liability_ratio", "interest_debt_ratio", "capital_ratio", "non_performing_loan_ratio", "provision_coverage") and fact.period_type in ("annual", "year_to_date"):
+                    fact = replace(fact, period_type="quarter_end")
                 current = self.store.select(
-                    "financial_facts", filters={"security_id": f"eq.{sid}", "report_period": f"eq.{fact.report_period}", "metric_code": f"eq.{fact.metric_code}", "is_current": "eq.true"}, limit=1
+                    "financial_facts", filters={"security_id": f"eq.{sid}", "report_period": f"eq.{fact.report_period}", "metric_code": f"eq.{fact.metric_code}", "period_type": f"eq.{fact.period_type}", "is_current": "eq.true"}, limit=1
                 )
                 if current and current[0].get("source_document_id") == source_document_id:
                     continue
-                version = int(current[0]["version"]) + 1 if current else 1
+                history = self.store.select(
+                    "financial_facts", select="version",
+                    filters={"security_id": f"eq.{sid}", "report_period": f"eq.{fact.report_period}",
+                             "metric_code": f"eq.{fact.metric_code}"}, order="version.desc", limit=1,
+                )
+                version = int(history[0]["version"]) + 1 if history else 1
                 if current:
                     self.store.patch("financial_facts", {"financial_fact_id": f"eq.{current[0]['financial_fact_id']}"}, {"is_current": False})
                 self.store.upsert(
