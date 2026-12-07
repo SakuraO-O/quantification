@@ -123,7 +123,8 @@ try {
   assert(overview.review && Number.isInteger(overview.review.pending_facts), 'Live review summary missing');
   const bundleResponse = page.waitForResponse(r => r.request().method() === 'GET' && new URL(r.url()).pathname.endsWith('/quarterly-review/data/bundle'));
   await page.locator('[data-dd-page="data"]').click();
-  assert.equal((await bundleResponse).status(),200,'Data maintenance bundle failed');
+  const bundleReply=await bundleResponse;
+  if(bundleReply.status()!==200){const body=await bundleReply.json();assert.fail(`Data maintenance bundle failed (${bundleReply.status()}: ${body.error||'unknown'})`);}
   await expect(page.locator('#financial-prototype')).toBeVisible();
   for (const tab of ['financial','dividend','market','sources']) {
     await page.locator(`[data-dd-tab="${tab}"]`).click();

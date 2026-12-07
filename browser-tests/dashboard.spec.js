@@ -904,3 +904,12 @@ test('annual rows without scheme results explain missing values without claiming
  await expect(page.locator('#dd-table tbody')).toContainText('年度事项待确认');
  await expect(page.locator('#dd-table tbody')).not.toContainText('已核实部分');
 });
+
+test('a slow data read can finish without polling replacing its in-flight response',async({page})=>{
+ await page.clock.install();await detailsBackend(page);let release;const gate=new Promise(resolve=>{release=resolve;});let reads=0;
+ await page.route('**/functions/v1/quarterly-review/data/bundle',async route=>{reads++;await gate;await route.fallback();});
+ await login(page);await page.locator('[data-dd-page=data]').click();await expect.poll(()=>reads).toBe(1);
+ await page.clock.fastForward(20000);expect(reads).toBe(1);
+ release();await expect(page.locator('#dd-table tbody tr')).not.toHaveCount(0);
+ await page.clock.fastForward(10000);await expect.poll(()=>reads).toBe(2);
+});

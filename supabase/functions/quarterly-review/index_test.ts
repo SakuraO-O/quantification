@@ -15,6 +15,7 @@ let financialFailure = false;
 let dataTables: Record<string,Array<Record<string,unknown>>> = {};
 let dataRpc: Record<string,unknown> = {};
 let enqueueFailure = false;
+let hashFailure=false,hashDelay=false,activeHashes=0,maxHashes=0;
 
 let financialRows: Array<Record<string, unknown>> = [];
 const job={job_id:'11111111-1111-1111-1111-111111111111',attempt_seq:2,state:'queued',lease_until:null,lease_token:'must-not-leak'};
@@ -26,6 +27,12 @@ globalThis.fetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
   if(url.pathname==='/auth/v1/user')return authFailure?json({message:'expired'},401):json({id:'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',app_metadata:{}});
   if (url.pathname.startsWith('/rest/v1/rpc/data_')) {
     const name = url.pathname.split('/').at(-1)!;
+    if (name === 'data_hashes') {
+      activeHashes++;maxHashes=Math.max(maxHashes,activeHashes);
+      if(hashDelay)await new Promise(resolve=>setTimeout(resolve,2));
+      activeHashes--;
+      return hashFailure?json({message:'hash timeout'},500):json((dataRpc.data_hashes as Record<string,unknown>)?.[String(body.p_security)] || {});
+    }
     if (name === 'data_enqueue' && enqueueFailure) return json({message:'queue unavailable'},500);
     if (name === 'data_enqueue') return json({job_id:job.job_id,state:'queued'});
     if (name === 'data_dispatch_claim') return json(dataRpc[name] ?? true);
@@ -61,7 +68,7 @@ globalThis.fetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
 }) as typeof fetch;
 const module=await import('./index.ts');Deno.serve=oldServe;
 function request(path:string,body?:unknown,auth=true){return new Request('https://review-test.invalid/functions/v1/quarterly-review'+path,{method:body===undefined?'GET':'POST',headers:{...(auth?{Authorization:'Bearer local-test'}:{}),'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});}
-function reset(){calls=[];conflict=false;authFailure=false;financialFailure=false;financialRows=[];dataTables={};dataRpc={};enqueueFailure=false;}
+function reset(){calls=[];conflict=false;authFailure=false;financialFailure=false;financialRows=[];dataTables={};dataRpc={};enqueueFailure=false;hashFailure=false;hashDelay=false;activeHashes=0;maxHashes=0;}
 
 Deno.test('review requires login, with no business role gate',async()=>{
   reset();let response=await handler(request('/summary',undefined,false));assertEquals(response.status,401);await response.body?.cancel();
@@ -205,7 +212,8 @@ Deno.test('input version and evidence changes hide stale single-quarter results 
   reset();
   financialRows=[{id:'current',security_id:'sid',is_current:true,report_period:'2026-06-30',metric_code:'net_profit',period_type:'year_to_date',value:'300',unit:'CNY',version:2,verification_status:'candidate'}];
   dataTables.data_detail_results=[{security_id:'sid',input_hashes:{financial:'old'},single_rows:[{period:'2026-06-30',cells:{net_profit:{value:200,source:{fact_id:'current',fact_version:1},inputs:[{period:'2026-06-30',metric:'net_profit',missing_reason:'本期缺失',unverified_reason:'待核实'},{period:'2026-03-31',metric:'net_profit',missing_reason:'缺前值',unverified_reason:'前期待核实'}]}}}]}];
-  dataRpc.data_result_status={sid:{financial:'new'}};
+  dataTables.securities=[{security_id:'sid',is_active:true,asset_type:'股票'}];
+  dataRpc.data_hashes={sid:{financial:'new'}};
   let response=await handler(request('/data/bundle'));let result=await response.json();
   assertEquals(result.models[0].single_rows[0].cells.net_profit.value,null);
   assertEquals(result.models[0].single_rows[0].cells.net_profit.reason,'待核实');
@@ -257,6 +265,17 @@ Deno.test('profit invalidation retains independently verified per-share amounts 
   assertEquals(asset.dividend_yield,5);assertEquals(asset.last_year_dividend,0.5);
   const annual=(asset.quarterly as {annual:{per_share:number,payout_ratio:null}}).annual;
   assertEquals(annual.per_share,0.5);assertEquals(annual.payout_ratio,null);
+});
+
+
+Deno.test('data version checks stay per-stock and bounded instead of scanning every history in one database request',async()=>{
+ reset();hashDelay=true;
+ dataTables.securities=Array.from({length:15},(_,i)=>({security_id:'stock-'+i,is_active:true,asset_type:'股票'}));
+ const response=await handler(request('/data/bundle'));assertEquals(response.status,200);await response.body?.cancel();
+ assertEquals(calls.filter(c=>c.url.pathname.endsWith('/data_hashes')).map(c=>c.body.p_security).sort(),dataTables.securities.map(s=>s.security_id).sort());
+ assert(maxHashes<=4&&maxHashes>=2);assert(!calls.some(c=>c.url.pathname.endsWith('/data_result_status')));
+ reset();dataTables.securities=[{security_id:'stock',is_active:true,asset_type:'股票'}];hashFailure=true;
+ const failed=await handler(request('/data/bundle'));assertEquals(failed.status,500);assertEquals((await failed.json()).error,'data_read_failed');
 });
 
 Deno.test('restore review test process boundaries',()=>{
