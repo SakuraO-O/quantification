@@ -150,7 +150,7 @@ try {
       if(await item.count()){
         const detailReply=page.waitForResponse(r => r.request().method()==='GET' && new URL(r.url()).pathname.includes('/financial/detail/'),{timeout:90000});
         await item.click();assert.equal((await detailReply).status(),200,'Maintenance financial detail failed');
-        await expect(page.locator('#financial-detail .fm-value')).toBeVisible();
+        await expect(page.locator('#financial-detail')).toContainText('版本记录',{timeout:30000});
         await page.locator('#financial-detail [data-dd-close]').click();
       }
     }
@@ -162,6 +162,28 @@ try {
     await expect(page.locator('#sources-detail')).toContainText('当前数据');
     await page.locator('#sources-detail [data-dd-source-close]').first().click();
   }
+  const pagedViews=[];
+  for(const [tab,view,slot] of [['financial','quarter','financial'],['financial','metric','financial'],['dividend','years','annual'],['sources','records','sources']]) {
+    if(await page.locator(`[data-dd-tab="${tab}"]`).getAttribute('aria-current')!=='page') {
+      const tabReady=page.waitForResponse(r=>r.request().method()==='GET'&&new URL(r.url()).pathname.endsWith('/quarterly-review/data/page')&&new URL(r.url()).searchParams.get('tab')===tab,{timeout:30000});
+      await page.locator(`[data-dd-tab="${tab}"]`).click();assert.equal((await tabReady).status(),200);
+    }
+    const started=Date.now();
+    const viewReady=page.waitForResponse(r=>r.request().method()==='GET'&&new URL(r.url()).pathname.endsWith('/quarterly-review/data/page')&&new URL(r.url()).searchParams.get('view')===view,{timeout:30000});
+    await page.locator(`[data-dd-view="${view}"]`).click();const response=await viewReady;assert.equal(response.status(),200,tab+'/'+view+' failed');
+    const data=await response.json();assert.equal(data.page_size,50);assert(data[slot].length<=(tab==='financial'&&view==='quarter'?700:50));
+    pagedViews.push({tab,view,ms:Date.now()-started,total:data.total,items:data[slot].length});
+    if(tab==='dividend'&&data.annual.length) {
+      const detail=page.waitForResponse(r=>r.request().method()==='GET'&&new URL(r.url()).pathname.endsWith('/quarterly-review/data/annual-detail'),{timeout:30000});
+      await page.locator('[data-dd-open^="annual:"]').first().click();assert.equal((await detail).status(),200);
+      await expect(page.locator('#financial-detail')).toContainText('年报利润事实版本',{timeout:30000});await page.locator('#financial-detail [data-dd-close]').click();
+    }
+    if(tab==='sources'&&data.sources.length) {
+      const detail=page.waitForResponse(r=>r.request().method()==='GET'&&new URL(r.url()).pathname.endsWith('/quarterly-review/data/source-record'),{timeout:30000});
+      await page.locator('[data-dd-source]').first().click();assert.equal((await detail).status(),200);
+      await expect(page.locator('#sources-detail')).toContainText('内容指纹',{timeout:30000});await page.locator('#sources-detail [data-dd-source-close]').first().click();
+    }
+  }
   await page.locator('[data-dd-page="dashboard"]').click();
   assert.deepEqual(errors, []);
   const result = await page.evaluate(() => ({
@@ -169,7 +191,7 @@ try {
     five_year_rows:window.__trendDashboardRuntime.histories.get('sh600938').history.length,
     status:document.querySelector('#dashboard-publication-status').textContent
   }));
-  console.log(JSON.stringify({production_acceptance:'passed',data_first_page_ms:bundleReadMs,data_page_bytes:Buffer.byteLength(JSON.stringify(firstPage)),data_report_rows:firstPage.total,...result,review_counts:{pending_facts:overview.review.pending_facts,pending_years:overview.review.pending_years}}));
+  console.log(JSON.stringify({production_acceptance:'passed',data_first_page_ms:bundleReadMs,data_page_bytes:Buffer.byteLength(JSON.stringify(firstPage)),data_report_rows:firstPage.total,paged_views:pagedViews,...result,review_counts:{pending_facts:overview.review.pending_facts,pending_years:overview.review.pending_years}}));
 } finally {
   if (browser) await browser.close();
   const response = await fetch(config.supabaseUrl+'/auth/v1/logout?scope=local', {
