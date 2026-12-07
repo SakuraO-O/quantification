@@ -289,6 +289,50 @@ Deno.test('history pagination continues through a smaller server row cap without
  assertEquals(offsets,['0','137','274','411','548','685','701']);
 });
 
+
+
+
+Deno.test('financial page and navigation forward only active view filters without any bulk reads',async()=>{
+ reset();dataRpc.data_financial_page={items:[],total:1500,page:2,page_size:50};
+ let response=await handler(request('/data/page?tab=financial&view=period&page=2&period=06-30&metric=roe&history=true'));
+ assertEquals(response.status,200);const result=await response.json();assertEquals(result.total,1500);
+ let call=calls.find(c=>c.url.pathname.endsWith('/data_financial_page'))!;
+ assertEquals(call.body,{p_filters:{view:'period',period:'06-30'},p_page:2});
+ assertEquals(calls.length,2); // authentication and one paged RPC, no history/sources/models/hashes
+ reset();dataRpc.data_financial_page={items:[{kind:'financial',id:'fact',current:true}]};
+ response=await handler(request('/data/navigation?tab=financial&view=metric&metric=roe&history=true'));
+ assertEquals(response.status,200);assertEquals((await response.json()).items[0].id,'fact');
+ call=calls.find(c=>c.url.pathname.endsWith('/data_financial_page'))!;assertEquals(call.body.p_navigation,true);
+ for(const query of ['tab=bad','view=invalid','page=-1','stock=bad','year=abc','view=metric&metric=unknown','tab=sources&view=records&start=2026-02-30','tab=sources&view=records&start=2026-12-07&end=2026-12-06']) {
+  reset();response=await handler(request('/data/page?'+query));assertEquals(response.status,400);await response.body?.cancel();assertEquals(calls.length,1);
+ }
+ reset();response=await handler(request('/data/options',undefined,false));assertEquals(response.status,401);await response.body?.cancel();assertEquals(calls.length,0);
+});
+Deno.test('dividend and source records use one database range with exact counts and Beijing inclusive dates',async()=>{
+ for(const tab of ['dividend','sources']) {
+  reset();const query=tab==='dividend'?'tab=dividend&view=plans&year=2025&status=candidate':'tab=sources&view=records&category=market&start=2026-12-01&end=2026-12-06';
+  const response=await handler(request('/data/page?'+query+'&page=3'));assertEquals(response.status,200);const result=await response.json();assertEquals(result.total,117);assertEquals(result.page,3);
+  const url=calls.at(-1)!.url;assertEquals(url.searchParams.get('offset'),'150');assertEquals(url.searchParams.get('limit'),'50');
+  if(tab==='sources') {
+   assertEquals(url.searchParams.get('fetched_at'),'gte.2026-12-01T00:00:00+08:00');
+   assertEquals(url.searchParams.getAll('fetched_at')[1],'lt.2026-12-06T16:00:00.000Z');
+   assert(!url.searchParams.get('select')!.includes('associated_data'));assert(!url.searchParams.get('select')!.includes('request_params'));
+  } else {assertEquals(url.searchParams.get('fiscal_year'),'eq.2025');assertEquals(url.searchParams.get('is_current'),'eq.true');}
+  assertEquals(calls.length,2);
+ }
+});
+
+Deno.test('quarter pages hydrate only selected objects and preserve ordered invalidation reasons',async()=>{
+ reset();const sid='11111111-1111-1111-1111-111111111111';
+ const fact={id:'fact',security_id:sid,report_period:'2026-06-30',metric_code:'net_profit',period_type:'year_to_date',is_current:true,value:'300',verification_status:'candidate',version:2};
+ dataRpc.data_financial_page={items:[fact],total:1,page:0,page_size:50};
+ dataRpc.data_page_models={financial:[fact],sources:[],models:[{security_id:sid,input_hashes:{financial:'old'},single_rows:[{period:'2026-06-30',cells:{net_profit:{value:200,source:{fact_id:'fact',fact_version:1},inputs:[{period:'2026-06-30',metric:'net_profit',missing_reason:'本期缺失',unverified_reason:'待核实'}]}}}]}]};
+ dataRpc.data_hashes={[sid]:{financial:'new'}};
+ const response=await handler(request('/data/page?tab=financial&view=quarter'));assertEquals(response.status,200);
+ const result=await response.json();assertEquals(result.models[0].single_rows[0].cells.net_profit.value,null);assertEquals(result.models[0].single_rows[0].cells.net_profit.reason,'待核实');assertEquals(result.items,undefined);
+ assertEquals(calls.find(c=>c.url.pathname.endsWith('/data_page_models'))!.body.p_keys,[{security_id:sid,period:'2026-06-30'}]);
+ assertEquals(calls.filter(c=>c.url.pathname.endsWith('/data_hashes')).length,1);
+});
 Deno.test('restore review test process boundaries',()=>{
   globalThis.fetch=oldFetch;names.forEach((n,i)=>oldEnv[i]===undefined?Deno.env.delete(n):Deno.env.set(n,oldEnv[i]!));
 });

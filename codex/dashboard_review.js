@@ -61,35 +61,56 @@
     if (!data) {closeDrawer();modal.close();return;}
     load();
   }
+  function queryFor(tab=state.tab,view=state.views[tab]) {
+    const f=state.filters[tab],params=new URLSearchParams({tab,view,page:String(state.pages[tab+':'+view]||0)});
+    const keys=['stock',...(tab==='financial'?['year',...(view==='metric'?['metric','basis','status','history']:view==='quarter'?['quarter']:view==='period'?['period']:[])]:tab==='dividend'?['year',...(view==='plans'?['stage','status']:['complete'])]:['category',...(view==='overview'?['status']:['source','start','end'])])];
+    for(const key of keys)if(f[key])params.set(key,String(f[key]));
+    return params;
+  }
   async function load(quiet=false) {
-    const sequence=++state.sequence;
+    const sequence=++state.sequence,tab=state.tab,view=selectedView(),params=queryFor();
     state.loading=(state.loading||0)+1;
     if (!quiet) message('正在读取入库数据…');
     try {
-      const bundle=await api('/data/bundle');
-      if (sequence!==state.sequence || !state.loggedIn) return false;
-      state.bundle=bundle;state.statusUnknown=false;
+      const options=(!state.bundle||!quiet)?await api('/data/options'):null;
+      if(sequence!==state.sequence||!state.loggedIn)return false;
+      if(options)state.bundle={financial:[],dividends:[],sources:[],overview:[],models:[],annual:[],...state.bundle,...options};
+      toolbar();
+      if(tab==='market'){render();return true;}
+      const result=await api('/data/page?'+params);
+      if(sequence!==state.sequence||tab!==state.tab||view!==selectedView()||!state.loggedIn)return false;
+      state.bundle={...state.bundle,...result};state.statusUnknown=false;
+      const key=tab+':'+view,last=Math.max(0,Math.ceil(result.total/50)-1);
+      if((state.pages[key]||0)>last){state.pages[key]=last;return load(quiet);}
       if (!state.form) render();
       message('');
-      for(const model of bundle.models)if(Object.values(model.valid).every(Boolean))state.calculationRequested?.delete(model.security_id);
-      const missing=bundle.stocks.filter(stock=>{const model=modelFor(stock.security_id);return !model || Object.values(model.valid).some(value=>!value);});
-      for (const stock of missing) {
-        if (state.calculationRequested?.has(stock.security_id)) continue;
-        state.calculationRequested ??=new Set();state.calculationRequested.add(stock.security_id);
-        api('/data/recalculate',{security_id:stock.security_id}).then(result=>{if (result.dispatch_error) message(result.dispatch_error,true);}).catch(error=>message(friendly(error),true));
+      for(const model of result.models||[]) {
+        if(Object.values(model.valid).every(Boolean)){state.calculationRequested?.delete(model.security_id);continue;}
+        if(state.calculationRequested?.has(model.security_id))continue;
+        state.calculationRequested??=new Set();state.calculationRequested.add(model.security_id);
+        api('/data/recalculate',{security_id:model.security_id}).then(r=>{if(r.dispatch_error)message(r.dispatch_error,true);}).catch(error=>message(friendly(error),true));
       }
       return true;
     } catch(error) {if(sequence===state.sequence) {state.statusUnknown=true;message('数据读取失败，当前状态暂未知。保留最近已知数据，请刷新重试。',true);if(state.tab==='sources'&&state.bundle)renderSources();}return false;}finally{state.loading--;}
+  }
+  function mergeModels(models=[]) {
+    const byId=new Map(state.bundle.models.map(m=>[m.security_id,m]));
+    for(const model of models)byId.set(model.security_id,model);
+    state.bundle.models=[...byId.values()];
+  }
+  async function loadContext(sid,period) {
+    const context=await api('/data/context?'+new URLSearchParams({security_id:sid,period}));
+    mergeModels(context.models);return context;
   }
   function selectControl(name, label, options, value='') {
     return `<label>${label}<select data-dd-filter="${name}"><option value="">全部</option>${options.map(([key,text])=>`<option value="${escape(key)}" ${String(key)===String(value)?'selected':''}>${escape(text)}</option>`).join('')}</select></label>`;
   }
   function toolbar() {
     const tab=state.tab, view=selectedView(), f=filter(), b=state.bundle;
-    const stocks=b.stocks.filter(s=>tab==='financial'?b.financial.some(r=>r.security_id===s.security_id):tab==='dividend'?b.dividends.some(r=>r.security_id===s.security_id)||b.annual.some(r=>r.security_id===s.security_id):true);
+    const stocks=b.stocks;
     let controls=selectControl('stock','股票',stocks.map(s=>[s.security_id,`${s.name} · ${s.symbol}`]),f.stock);
     if (tab==='financial' || tab==='dividend') {
-      const years=[...new Set((tab==='financial'?b.financial.map(r=>r.report_year):b.annual.map(r=>r.fiscal_year).concat(b.dividends.map(r=>r.fiscal_year))))].sort((a,b)=>b-a);
+      const years=(tab==='financial'?b.financial_years:b.dividend_years)||[];
       controls+=selectControl('year',tab==='financial'?'报告年度':'所属报告年度',years.map(y=>[y,y]),f.year);
       if (tab==='financial') {
         if (view==='period') controls+=selectControl('period','报告期',[['03-31','一季度'],['06-30','半年报'],['09-30','三季度'],['12-31','年报']],f.period);
@@ -99,11 +120,11 @@
       else controls+=selectControl('complete','年度查全',[['complete','已查全'],['pending','未查全']],f.complete);
     } else if (tab==='market') {
       controls+=`<label>交易日期<span class="mk-filter-date"><input aria-label="开始交易日期" type="date" data-dd-filter="start" value="${escape(f.start)}">至<input aria-label="结束交易日期" type="date" data-dd-filter="end" value="${escape(f.end)}"></span></label>`;
-      if(view==='daily') controls+=selectControl('source','来源',[...new Set(state.bundle.sources.filter(r=>r.category==='market').map(r=>r.source).filter(Boolean))].map(s=>[s,providerNames[s]||s]),f.source);
+      if(view==='daily') controls+=selectControl('source','来源',(b.market_providers||[]).map(s=>[s,providerNames[s]||s]),f.source);
     } else {
       controls+=selectControl('category','数据类别',Object.entries(categoryNames),f.category);
       if(view==='overview') controls+=selectControl('status','更新状态',[['attention','需关注'],...Object.entries(stateNames)],f.status);
-      else controls+=selectControl('source','来源',[...new Set(b.sources.map(r=>r.source))].map(s=>[s,providerNames[s]||s]),f.source)+`<label>抓取日期<span class="mk-filter-date"><input aria-label="开始抓取日期" type="date" data-dd-filter="start" value="${escape(f.start||'')}">至<input aria-label="结束抓取日期" type="date" data-dd-filter="end" value="${escape(f.end||'')}"></span></label>`;
+      else controls+=selectControl('source','来源',(b.providers||[]).map(s=>[s,providerNames[s]||s]),f.source)+`<label>抓取日期<span class="mk-filter-date"><input aria-label="开始抓取日期" type="date" data-dd-filter="start" value="${escape(f.start||'')}">至<input aria-label="结束抓取日期" type="date" data-dd-filter="end" value="${escape(f.end||'')}"></span></label>`;
     }
     const views={financial:[['period','按报告期'],['year','按年度'],['quarter','按单季度'],['metric','逐项记录']],dividend:[['plans','逐笔方案'],['years','年度汇总']],market:[['daily','每日行情'],['signals','计算结果']],sources:[['overview','更新概况'],['records','来源记录']]};
     root.querySelector('#dd-toolbar').innerHTML=`<div class="data-report-toolbar"><div class="fm-filter">${controls}<button class="mk-reset" data-dd-reset>重置</button><button class="mk-reset" data-dd-refresh>刷新</button></div><div class="fm-view"><div>${views[tab].map(([key,label])=>`<button data-dd-view="${key}" class="${view===key?'active':''}">${label}</button>`).join('')}</div></div></div>`;
@@ -117,10 +138,10 @@
   }
   function pageRows(rows) {
     const key=state.tab+':'+selectedView(), page=state.pages[key]||0;
-    const max=Math.max(0,Math.ceil(rows.length/50)-1);state.pages[key]=Math.min(page,max);
+    const total=state.bundle.total||0,max=Math.max(0,Math.ceil(total/50)-1);state.pages[key]=Math.min(page,max);
     const current=state.pages[key];
-    root.querySelector('#dd-pages').innerHTML=`<span>共 ${rows.length} 条</span><button data-dd-page-step="-1" ${current===0?'disabled':''}>上一页</button><span>${current+1} / ${max+1}</span><button data-dd-page-step="1" ${current===max?'disabled':''}>下一页</button>`;
-    return rows.slice(current*50,current*50+50);
+    root.querySelector('#dd-pages').innerHTML=`<span>共 ${total} 条</span><button data-dd-page-step="-1" ${current===0?'disabled':''}>上一页</button><span>${current+1} / ${max+1}</span><button data-dd-page-step="1" ${current===max?'disabled':''}>下一页</button>`;
+    return rows;
   }
   function financialRows() {
     const f=state.filters.financial,view=state.views.financial;
@@ -132,7 +153,7 @@
     const view=selectedView(),f=filter(),rows=financialRows();
     if (view==='metric') {
       const sorted=rows.sort((a,b)=>b.report_period.localeCompare(a.report_period)||a.symbol.localeCompare(b.symbol)||metrics.findIndex(m=>m[0]===a.metric_code)-metrics.findIndex(m=>m[0]===b.metric_code)||b.version-a.version);
-      state.navigation=sorted.map(r=>({kind:'financial',id:r.id,current:r.is_current}));
+
       table(['股票','报告期','指标','入库值','单位','统计口径','核实状态','版本'],pageRows(sorted).map(r=>`<tr><td>${stockLabel(r)}</td><td>${escape(r.report_period)}${r.is_current?'':'<small>历史</small>'}</td><td>${escape(r.metric_name)}</td><td>${cell(r.value,r.unit,r.verification_status==='verified'?null:'待核实','financial:'+r.id)}</td><td>${r.unit==='CNY'?'亿元':unit(r.unit)}</td><td>${escape(bases[r.period_type]||r.period_type)}</td><td>${status(r.verification_status)}</td><td>v${r.version}</td></tr>`));
       return;
     }
@@ -159,11 +180,6 @@
       grouped=[...map.values()];
     }
     grouped.sort((a,b)=>b.period.localeCompare(a.period)||a.symbol.localeCompare(b.symbol));
-    state.navigation=[];
-    for(const row of grouped) for(const [metric] of metrics.slice(0,6)) {
-      const item=row.cells[metric];
-      if(item) state.navigation.push(row.computed?{kind:'calculation',id:row.security_id+':'+row.period+':'+metric,row,metric}:{kind:'financial',id:item.id,current:item.is_current});
-    }
     table(['股票',view==='year'?'年度':view==='quarter'?'季度':'报告期',...metrics.slice(0,6).map(m=>`${m[1]}<small class="fm-row-unit">${m[2]==='CNY'?'亿元':'%'}</small>`)],pageRows(grouped).map(row=>`<tr><td>${stockLabel(row)}</td><td>${view==='year'?row.period.slice(0,4)+'年':view==='quarter'?row.period.slice(0,4)+' Q'+Number(row.period.slice(5,7))/3:escape(row.period)}</td>${metrics.slice(0,6).map(([metric,,basis])=>{const item=row.cells[metric];return `<td>${item?cell(item.value,basis,row.computed?item.reason:item.verification_status==='verified'?null:'待核实',row.computed?'calculation:'+row.security_id+':'+row.period+':'+metric:'financial:'+item.id):'<span class="fm-empty">—<small class="dv-sub">指标缺失</small></span>'}</td>`;}).join('')}</tr>`));
   }
   function renderDividends() {
@@ -190,7 +206,7 @@
     if(f.start&&f.end&&f.start>f.end){message('开始日期不能晚于结束日期。',true);return;}
     const params=new URLSearchParams({page:String(state.pages['market:'+selectedView()]||0)});
     for(const [key,value] of [['security_id',f.stock],['start',f.start],['end',f.end],['source',selectedView()==='daily'?f.source:null]]) if(value)params.set(key,value);
-    try {const result=await api('/data/market?'+params);if(sequence!==state.marketSequence||state.tab!=='market')return;state.market=result;toolbar();renderMarket();}catch(error){if(sequence===state.marketSequence)message('行情读取失败，请刷新重试。'+friendly(error),true);}
+    try {const result=await api('/data/market?'+params);if(sequence!==state.marketSequence||state.tab!=='market')return;state.market=result;toolbar();renderMarket();message('');}catch(error){if(sequence===state.marketSequence)message('行情读取失败，请刷新重试。'+friendly(error),true);}
   }
   function renderMarket() {
     const daily=selectedView()==='daily',rows=state.market.items.filter(r=>daily?(!filter().source||r.m.source===filter().source):true);
@@ -237,26 +253,39 @@
   async function openRecord(kind,id,keepNavigation=false) {
     if(state.form||state.busy)return;
     const sequence=++state.detailSequence;
-    if(!keepNavigation)state.index=Math.max(0,state.navigation.findIndex(r=>r.kind===kind&&r.id===id));
     state.detail={kind,id};
     drawerShell('正在读取详情','', '', '<p>正在读取…</p>');
     try {
+      if(!keepNavigation&&(kind==='financial'||kind==='calculation')) {
+        const snapshot=await api('/data/navigation?'+queryFor('financial',state.views.financial));
+        if(sequence!==state.detailSequence||!drawer.open)return;
+        state.navigation=snapshot.items;state.index=Math.max(0,state.navigation.findIndex(r=>r.kind===kind&&r.id===id));
+      }
       if(kind==='financial') {
         const detail=await api('/financial/detail/'+id);
         if(sequence!==state.detailSequence||!drawer.open)return;
         const entry=state.navigation[state.index];
         if(entry?.current&&!detail.item.is_current){const current=detail.history.find(r=>r.is_current);if(current){entry.id=current.id;return openRecord(kind,current.id,true);}}
+        await loadContext(detail.item.security_id,detail.item.report_period);
+        if(sequence!==state.detailSequence||!drawer.open)return;
         state.detail={kind,id,...detail};renderFinancialDetail();
       } else if(kind==='dividend') {
-        const item=state.bundle.dividends.find(r=>r.id===id);
-        state.detail={kind,id,item,history:state.bundle.dividends.filter(r=>r.security_id===item.security_id&&r.plan_key===item.plan_key).sort((a,b)=>b.version-a.version),sources:[...new Map(state.bundle.sources.filter(r=>r.security_id===item.security_id&&r.period===item.report_period).map(r=>[r.id,{...r,source_document_id:r.id,report_period:r.period,normalized_facts:r.associated_data}])).values()]};
-        renderDividendDetail();
+        const detail=await api('/data/dividend?'+new URLSearchParams({id}));
+        if(sequence!==state.detailSequence||!drawer.open)return;
+        mergeModels(detail.models);state.detail={kind,id,...detail};renderDividendDetail();
       } else if(kind==='annual') {
-        const [sid,year]=id.split(':');const item=state.bundle.annual.find(r=>r.security_id===sid&&String(r.fiscal_year)===year);
-        state.detail={kind,id,item,sources:[...new Map(state.bundle.sources.filter(r=>r.security_id===sid&&r.period===year+'-12-31').map(r=>[r.id,{...r,source_document_id:r.id,report_period:r.period}])).values()]};renderAnnualDetail();
+        const [sid,year]=id.split(':');
+        const detail=await api('/data/annual-detail?'+new URLSearchParams({security_id:sid,period:year+'-12-31'}));
+        if(sequence!==state.detailSequence||!drawer.open)return;
+        mergeModels(detail.models);state.detail={kind,id,...detail};renderAnnualDetail();
       } else {
         const entry=state.navigation.find(r=>r.kind==='calculation'&&r.id===id);
-        if(!entry)return;state.detail={kind,id,item:entry.row};
+        if(!entry)return;
+        await loadContext(entry.security_id,entry.period);
+        if(sequence!==state.detailSequence||!drawer.open)return;
+        const computed=modelFor(entry.security_id)?.single_rows?.find(r=>r.period===entry.period);
+        entry.row={...state.bundle.stocks.find(s=>s.security_id===entry.security_id),period:entry.period,cells:computed?.cells||Object.fromEntries(metrics.slice(0,6).map(([key])=>[key,{value:null,reason:key==='roe'?'待补单季值':'待重算'}]))};
+        state.detail={kind,id,item:entry.row};
         const metric=metrics.find(m=>m[0]===entry.metric),cell=entry.row.cells[entry.metric];
         drawerShell(entry.row.name+' · '+metric[1],entry.row.period+' · 单季度',`<strong>${formatted(cell.value,metric[2])}</strong><span>${metric[2]==='CNY'?'亿元':unit(metric[2])}</span>`,facts([['计算状态',escape(cell.reason||'已计算')],['当前输入',escape(JSON.stringify(cell.source||{}))],['前期输入',escape(JSON.stringify(cell.minus_source||{}))],['计算规则',escape(modelFor(entry.row.security_id)?.calculation_version||'未记录')],['发布采用',publishedFor(entry.row.security_id,'financial')]]));
       }
@@ -277,8 +306,8 @@
   }
   function renderAnnualDetail() {
     const r=state.detail.item,model=modelFor(r.security_id),value=model?.annual_rows?.find(y=>y.year===r.fiscal_year);
-    const profit=state.bundle.financial.find(f=>f.security_id===r.security_id&&f.report_period===r.fiscal_year+'-12-31'&&f.metric_code==='net_profit'&&f.period_type==='annual'&&f.is_current);
-    const plans=state.bundle.dividends.filter(p=>p.security_id===r.security_id&&p.fiscal_year===r.fiscal_year&&p.is_current);
+    const profit=state.detail.financial.find(f=>f.security_id===r.security_id&&f.report_period===r.fiscal_year+'-12-31'&&f.metric_code==='net_profit'&&f.period_type==='annual'&&f.is_current);
+    const plans=state.detail.dividends.filter(p=>p.security_id===r.security_id&&p.fiscal_year===r.fiscal_year&&p.is_current);
     drawerShell(r.name+' · '+r.fiscal_year+'年度','年度查全',`<strong>${r.status==='complete'?'已查全':r.ready?'待查全':'等待年报'}</strong>`,
       facts([['未处理方案',r.unresolved],['实际行情日',escape(value?.quote_day||'未取得')],['年报利润事实版本',profit?escape(profit.id)+' · v'+profit.version:'未取得'],['年报利润原值 / 元',escape(profit?.value??'—')],['关联方案',plans.map(p=>`<button class="su-link" data-dd-open="dividend:${p.id}">${escape(p.plan_key||p.report_period)}</button>`).join('<br>')||'暂无方案记录'],['最近确认',time(r.reviewed_at)],['依据',escape(state.detail.sources.find(s=>s.source_document_id===r.source_document_id)?.title||'未关联')]]),
       r.status!=='complete'?`<button data-dd-form="annual" ${!r.ready||r.unresolved?'disabled':''}>确认年度查全</button>`:'');
@@ -341,7 +370,7 @@
       state.navigation=navigation;
       if(d.kind==='financial'&&id!==originalId)state.navigation=state.navigation.map(entry=>entry.id===originalId?{...entry,id}:entry);
       state.busy=false;
-      if(d.kind==='financial'||d.kind==='dividend')await openRecord(d.kind,id,true);else{state.detail={...d,item:state.bundle.annual.find(y=>y.security_id===r.security_id&&y.fiscal_year===r.fiscal_year)};renderAnnualDetail();}
+      await openRecord(d.kind,id,true);
     } catch(error){form.querySelector('#dd-form-error').textContent=friendly(error);}
     finally {state.busy=false;if(state.form){form.querySelectorAll('button').forEach(b=>b.disabled=false);updateEvidence();}}
   }
@@ -362,12 +391,12 @@
     } catch(error){form.querySelector('#dd-form-error').textContent=friendly(error);}
   }
   async function openSourceObject(key,restore=false) {
-    const [sid,category]=key.split(':'),r=state.bundle.overview.find(o=>o.security_id===sid&&o.category===category);
+    const [sid,category]=key.split(':'),r=state.bundle.overview.find(o=>o.security_id===sid&&o.category===category)||(sourceContext?.key===key?sourceContext.record:null);
     if(!r)return;
     const previous=restore?sourceContext:null;
     sourceContext={key,kind:'overview',top:previous?.top||0,expanded:previous?.expanded||[]};
     renderSourceObject(r,[],true);
-    try {const detail=await api('/data/source?'+new URLSearchParams({security_id:sid,category}));if(sourceContext?.key!==key||sourceContext?.kind!=='overview'||!modal.open)return;renderSourceObject(r,detail.jobs);}
+    try {const detail=await api('/data/source?'+new URLSearchParams({security_id:sid,category}));if(sourceContext?.key!==key||sourceContext?.kind!=='overview'||!modal.open)return;sourceContext.record=detail.overview;sourceContext.sources=detail.sources;sourceContext.latest_period=detail.latest_period;renderSourceObject(detail.overview,detail.jobs);}
     catch(error){if(modal.open&&sourceContext?.key===key&&sourceContext?.kind==='overview')modal.querySelector('.su-modal-body')?.insertAdjacentHTML('beforeend',`<p role="alert">更新历史读取失败，可关闭后重试。</p>`);}
   }
   function sourceShell(title,body,actions='') {
@@ -377,15 +406,18 @@
   function renderSourceObject(r,jobs,loading=false) {
     const key=r.security_id+':'+r.category;
     const retry=['failed','backoff','ready'].includes(r.state),check=r.state==='paused';
-    const sourceLinks=state.bundle.sources.filter(s=>s.security_id===r.security_id&&s.category===r.category);
+    const sourceLinks=sourceContext?.sources||[];
     const errorText=[r.name,r.symbol,categoryNames[r.category],r.adopted_source,r.last_attempt_at,r.last_success_at,r.database_latest_date,r.consecutive_failures,r.next_retry_at||'未安排',r.error].join('\n');
     const history=loading?'<p>正在读取执行历史…</p>':jobs.map(j=>`<details data-dd-history="${j.job_id}"><summary>${time(j.started_at||j.requested_at)} · ${escape(({running:'执行中',queued:'等待执行',succeeded:'成功',failed:'失败',partial:'部分成功',skipped:'无变化',expired:'超时'})[j.state]||'结果未知')} · ${j.operation==='check'?'连接检查 · ':''}${j.trigger_type==='retry'?'重试':j.trigger_type==='schedule'?'定时':'手动'}</summary>${facts([['开始时间',time(j.started_at)],['结束时间',time(j.finished_at)],['返回条数',j.result?.rows_received??'—'],['变更条数',j.result?.rows_changed??'—'],['最早受影响日期',escape(j.result?.first_affected_date||'—')],['处理说明',escape(j.error||j.result?.error||j.result?.message||'未记录')],['本次来源',(j.result?.source_ids||[]).map(id=>sourceLinks.find(s=>s.id===id)).filter(Boolean).map(s=>`<button class="su-link" data-dd-source="${s.id}:${s.category}">${escape(s.title)}</button>`).join('<br>')||'本次未取得新来源记录']])}</details>`).join('')||'<p>暂无该对象的独立执行记录。</p>';
-    sourceShell(r.name+' · '+categoryNames[r.category],`<div class="su-detail-grid"><section class="su-current"><h3>当前数据</h3>${facts([['更新状态',escape(stateNames[r.state]||'状态未知')],['已入库至',escape(r.database_latest_date||'—')],['最近成功',time(r.last_success_at)],['已知来源至',escape(sourceLinks.map(s=>s.period).filter(Boolean).sort().at(-1)||'未知')],['最近尝试',time(r.last_attempt_at)],['使用来源',escape(providerNames[r.adopted_source]||r.adopted_source||'未记录')],['连续失败',r.consecutive_failures??0],['下次重试',r.next_retry_at?time(r.next_retry_at):'未安排']])}</section><section class="su-detail-main"><h3>影响与处理方式</h3><p>${escape(r.error||'已保存的数据与核实状态可分别查看。')}</p>${r.state==='paused'?'<p>请在该来源已有的账号或授权入口恢复后检查连接。</p>':''}<button class="su-link" data-dd-related="${key}:${r.database_latest_date||''}">查看${categoryNames[r.category]}数据</button><h3>更新历史</h3>${history}</section></div>${r.error?`<textarea id="dd-error-copy" hidden readonly>${escape(errorText)}</textarea>`:''}`,`${retry?`<button class="su-retry" data-dd-retry="${key}">重试更新</button>`:''}${r.state==='running'?'<button class="su-retry" disabled>正在更新</button>':''}${check?`<button class="su-retry" data-dd-check="${key}" ${r.active_operation==='check'?'disabled':''}>${r.active_operation==='check'?'检查中':'检查连接状态'}</button>`:''}${r.error?'<button class="su-retry" data-dd-copy>复制错误说明</button>':''}`);
+    sourceShell(r.name+' · '+categoryNames[r.category],`<div class="su-detail-grid"><section class="su-current"><h3>当前数据</h3>${facts([['更新状态',escape(stateNames[r.state]||'状态未知')],['已入库至',escape(r.database_latest_date||'—')],['最近成功',time(r.last_success_at)],['已知来源至',escape(sourceContext?.latest_period||'未知')],['最近尝试',time(r.last_attempt_at)],['使用来源',escape(providerNames[r.adopted_source]||r.adopted_source||'未记录')],['连续失败',r.consecutive_failures??0],['下次重试',r.next_retry_at?time(r.next_retry_at):'未安排']])}</section><section class="su-detail-main"><h3>影响与处理方式</h3><p>${escape(r.error||'已保存的数据与核实状态可分别查看。')}</p>${r.state==='paused'?'<p>请在该来源已有的账号或授权入口恢复后检查连接。</p>':''}<button class="su-link" data-dd-related="${key}:${r.database_latest_date||''}">查看${categoryNames[r.category]}数据</button><h3>更新历史</h3>${history}</section></div>${r.error?`<textarea id="dd-error-copy" hidden readonly>${escape(errorText)}</textarea>`:''}`,`${retry?`<button class="su-retry" data-dd-retry="${key}">重试更新</button>`:''}${r.state==='running'?'<button class="su-retry" disabled>正在更新</button>':''}${check?`<button class="su-retry" data-dd-check="${key}" ${r.active_operation==='check'?'disabled':''}>${r.active_operation==='check'?'检查中':'检查连接状态'}</button>`:''}${r.error?'<button class="su-retry" data-dd-copy>复制错误说明</button>':''}`);
     if(sourceContext){modal.querySelector('.su-modal-body').scrollTop=sourceContext.top;sourceContext.expanded.forEach(id=>modal.querySelector(`[data-dd-history="${id}"]`)?.setAttribute('open',''));}
   }
-  function openSource(id) {
+  async function openSource(id) {
     const [recordId,category]=id.split(':');
-    const source=state.bundle.sources.find(s=>s.id===recordId&&(!category||s.category===category));if(!source)return;
+    const context=sourceContext,sequence=state.sequence,sourceSequence=state.sourceSequence=(state.sourceSequence||0)+1;
+    let source;
+    try {const result=await api('/data/source-record?'+new URLSearchParams({id:recordId,category}));if(sourceContext!==context||sequence!==state.sequence||sourceSequence!==state.sourceSequence||!state.visible||!state.loggedIn)return;source=result.item;if(!source)throw new Error('missing');}
+    catch(error){message('来源详情读取失败，请重试。',true);return;}
     if(modal.open&&sourceContext?.kind==='overview'){
       sourceContext.top=modal.querySelector('.su-modal-body').scrollTop;
       sourceContext.expanded=[...modal.querySelectorAll('details[open][data-dd-history]')].map(d=>d.dataset.ddHistory);
@@ -406,25 +438,25 @@
   function related(key) {
     const [sid,category,period]=key.split(':');modal.close();state.tab=category==='financial'?'financial':category==='dividend'?'dividend':'market';
     state.filters[state.tab]=category==='financial'?{stock:sid,year:period.slice(0,4)}:category==='dividend'?{stock:sid,year:period.slice(0,4)}:{stock:sid,start:period||'',end:period||''};
-    state.views[state.tab]=category==='financial'?'metric':category==='dividend'?'plans':'daily';render();
+    state.views[state.tab]=category==='financial'?'metric':category==='dividend'?'plans':'daily';state.pages[state.tab+':'+selectedView()]=0;load();
   }
   nav.addEventListener('click',event=>{const button=event.target.closest('[data-dd-page]');if(button)showPage(button.dataset.ddPage==='data');});
   root.addEventListener('change',event=>{
     const input=event.target.closest('[data-dd-filter]');if(!input)return;
-    filter()[input.dataset.ddFilter]=input.type==='checkbox'?input.checked:input.value;state.pages[state.tab+':'+selectedView()]=0;render();
+    filter()[input.dataset.ddFilter]=input.type==='checkbox'?input.checked:input.value;state.pages[state.tab+':'+selectedView()]=0;load();
   });
-  root.addEventListener('click',event=>{
+  root.addEventListener('click',async event=>{
     const b=event.target.closest('button');if(!b||b.disabled)return;
-    if(b.dataset.ddTab){state.tab=b.dataset.ddTab;closeDrawer();modal.close();render();}
-    else if(b.dataset.ddView){state.views[state.tab]=b.dataset.ddView;render();}
-    else if(b.hasAttribute('data-dd-reset')){state.filters[state.tab]=state.tab==='market'?marketRange():{};state.pages[state.tab+':'+selectedView()]=0;render();}
+    if(b.dataset.ddTab){state.tab=b.dataset.ddTab;closeDrawer();modal.close();load();}
+    else if(b.dataset.ddView){state.views[state.tab]=b.dataset.ddView;load();}
+    else if(b.hasAttribute('data-dd-reset')){state.filters[state.tab]=state.tab==='market'?marketRange():{};state.pages[state.tab+':'+selectedView()]=0;load();}
     else if(b.hasAttribute('data-dd-refresh')){state.calculationRequested=new Set();load();}
-    else if(b.dataset.ddPageStep){const key=state.tab+':'+selectedView();state.pages[key]=(state.pages[key]||0)+Number(b.dataset.ddPageStep);render();}
+    else if(b.dataset.ddPageStep){const key=state.tab+':'+selectedView();state.pages[key]=(state.pages[key]||0)+Number(b.dataset.ddPageStep);load();}
     else if(b.dataset.ddOpen){const [kind,...id]=b.dataset.ddOpen.split(':');openRecord(kind,id.join(':'));}
     else if(b.dataset.ddSourceObject)openSourceObject(b.dataset.ddSourceObject);
     else if(b.dataset.ddSource)openSource(b.dataset.ddSource);
     else if(b.dataset.ddRetry)sourceAction(b.dataset.ddRetry,false,b);
-    else if(b.dataset.ddMarket){const r=state.market.items[Number(b.dataset.ddMarket)],m=r.m;state.detail={kind:'market',item:r};drawerShell(r.name+' · '+m.trade_date,'行情与计算结果',`<strong>${number(m.raw_close)}</strong><span>实际收盘 · 未复权</span><strong>${number(m.close)}</strong><span>收盘 · 前复权</span>`,facts([['实际收盘价来源',escape(providerNames[m.raw_close_source]||m.raw_close_source||'未取得')],['前复权价格来源',escape(providerNames[m.source]||m.source||'未取得')],['复权方式',escape(m.adjustment_method||'未记录')],['复权基准日',escape(m.adjustment_basis_date||'未记录')],['成交量来源原值',escape(m.volume??'—')],['成交量单位',escape(m.volume_unit||'未确认')],['来源更新时间',time(m.source_updated_at)],['入库时间',time(m.created_at)],['最近更新时间',time(m.updated_at)],['计算规则版本',escape(m.signal?.calculation_version||'未记录')],['计算时间',time(m.signal?.created_at)],['计算结果',`<pre class="dd-pre">${escape(JSON.stringify(m.signal||{},null,2))}</pre>`],['发布采用',publishedFor(r.security_id,'market')]]));}
+    else if(b.dataset.ddMarket){const r=state.market.items[Number(b.dataset.ddMarket)],m=r.m;try{await loadContext(r.security_id,m.trade_date);}catch(_){/* Publication stays unassociated when current status is unknown. */state.bundle.models=state.bundle.models.filter(model=>model.security_id!==r.security_id);}if(!state.loggedIn||state.tab!=='market')return;state.detail={kind:'market',item:r};drawerShell(r.name+' · '+m.trade_date,'行情与计算结果',`<strong>${number(m.raw_close)}</strong><span>实际收盘 · 未复权</span><strong>${number(m.close)}</strong><span>收盘 · 前复权</span>`,facts([['实际收盘价来源',escape(providerNames[m.raw_close_source]||m.raw_close_source||'未取得')],['前复权价格来源',escape(providerNames[m.source]||m.source||'未取得')],['复权方式',escape(m.adjustment_method||'未记录')],['复权基准日',escape(m.adjustment_basis_date||'未记录')],['成交量来源原值',escape(m.volume??'—')],['成交量单位',escape(m.volume_unit||'未确认')],['来源更新时间',time(m.source_updated_at)],['入库时间',time(m.created_at)],['最近更新时间',time(m.updated_at)],['计算规则版本',escape(m.signal?.calculation_version||'未记录')],['计算时间',time(m.signal?.created_at)],['计算结果',`<pre class="dd-pre">${escape(JSON.stringify(m.signal||{},null,2))}</pre>`],['发布采用',publishedFor(r.security_id,'market')]]));}
   });
   drawer.addEventListener('submit',event=>{if(event.target.id==='dd-save-form'){event.preventDefault();submitForm(event.target);}});
   drawer.addEventListener('input',updateEvidence);drawer.addEventListener('change',updateEvidence);
@@ -441,7 +473,7 @@
   drawer.addEventListener('cancel',event=>{event.preventDefault();if(!state.busy){state.form=null;closeDrawer();}});
   modal.addEventListener('click',async event=>{
     const b=event.target.closest('button');if(!b||b.disabled)return;
-    if(b.hasAttribute('data-dd-source-close')){modal.close();sourceContext=null;}
+    if(b.hasAttribute('data-dd-source-close')){state.sourceSequence=(state.sourceSequence||0)+1;modal.close();sourceContext=null;}
     else if(b.dataset.ddSource)openSource(b.dataset.ddSource);
     else if(b.hasAttribute('data-dd-source-back'))openSourceObject(sourceContext.key,true);
     else if(b.dataset.ddRetry)sourceAction(b.dataset.ddRetry,false,b);
