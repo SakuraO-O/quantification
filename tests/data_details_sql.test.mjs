@@ -172,3 +172,48 @@ test('older financial and dividend facts remain observable outside the legacy wo
  assert.equal((await db.query("select count(*)::int n from quarterly_review_records where report_period='2010-12-31'")).rows[0].n,0);
  assert.equal((await db.query('select count(*)::int n from review_jobs')).rows[0].n,0);
 });
+
+
+test('financial server paging keeps all six cells together, precise values, complete totals and global navigation',async t=>{
+ const db=await setup(t);
+ await db.query(`insert into financial_facts(security_id,report_period,metric_code,value,unit,period_type)
+ select $1,(make_date(y,1,1)+q*interval '3 months'-interval '1 day')::date,m,'123456789.12345678901234','CNY',
+ case when m='asset_liability_ratio' then 'quarter_end' when q=4 then 'annual' else 'year_to_date' end
+ from generate_series(2000,2025) y cross join generate_series(1,4) q
+ cross join unnest(array['revenue','net_profit','deducted_net_profit','operating_cashflow','roe','asset_liability_ratio']) m`,[sid]);
+ const ids=new Set();let seen=0;
+ for(let page=0;page<3;page++) {
+  const result=await rpc(db,'data_financial_page',[{view:'period'},page,false]);
+  assert.equal(result.total,104);assert.equal(result.page,page);assert.equal(result.page_size,50);
+  assert.equal(result.items.length,page===2?24:300);
+  const periods=new Set(result.items.map(r=>r.report_period));assert.equal(periods.size,page===2?4:50);
+  for(const row of result.items){assert(!ids.has(row.id));ids.add(row.id);seen++;assert.equal(row.value,'123456789.12345678901234');}
+  for(const period of periods)assert.equal(result.items.filter(r=>r.report_period===period).length,6);
+ }
+ assert.equal(seen,624);
+ const nav=await rpc(db,'data_financial_page',[{view:'period'},0,true]);assert.equal(nav.items.length,624);
+ const p1=await rpc(db,'data_financial_page',[{view:'period'},0,false]);
+ assert.deepEqual(nav.items.slice(0,300).map(r=>r.id),p1.items.map(r=>r.id));
+ const metric=await rpc(db,'data_financial_page',[{view:'metric',metric:'revenue'},1,false]);assert.equal(metric.total,104);assert.equal(metric.items.length,50);
+ const year=await rpc(db,'data_financial_page',[{view:'year',metric:'revenue',period:'03-31',history:true},0,false]);assert.equal(year.total,26);assert.equal(year.items.length,156);
+ const quarter=await rpc(db,'data_financial_page',[{view:'quarter',quarter:'2',year:'2025'},0,true]);assert.equal(quarter.items.length,6);assert(quarter.items.every(r=>r.kind==='calculation'&&r.period==='2025-06-30'));
+ const original=p1.items[0];await db.query('update financial_facts set is_current=false where financial_fact_id=$1',[original.id]);
+ await db.query(`insert into financial_facts(security_id,report_period,metric_code,value,unit,period_type,version) values($1,$2,$3,5,'CNY',$4,2)`,[sid,original.report_period,original.metric_code,original.period_type]);
+ assert.equal((await rpc(db,'data_financial_page',[{view:'metric'},0,false])).total,624);
+ assert.equal((await rpc(db,'data_financial_page',[{view:'metric',history:true},0,false])).total,625);
+ const options=await rpc(db,'data_detail_options');assert.equal(options.financial_years.length,26);assert.equal(options.stocks.length,1);assert.equal(options.financial,undefined);
+ await db.exec('set role authenticated');await assert.rejects(rpc(db,'data_financial_page',[{view:'period'},0,false]),/permission denied/);await assert.rejects(rpc(db,'data_detail_options'),/permission denied/);
+});
+
+test('paged models return only requested periods and their current/prior facts, annual filters precede paging',async t=>{
+ const db=await setup(t);
+ await db.query(`insert into financial_facts(security_id,report_period,metric_code,value,unit,period_type)
+ select $1,p::date,'net_profit',100,'CNY','year_to_date' from unnest(array['2026-03-31','2026-06-30','2026-09-30']) p`,[sid]);
+ const payload={single_rows:['2026-03-31','2026-06-30','2026-09-30'].map(period=>({period,cells:{net_profit:{value:100}}})),annual_rows:[{year:2025},{year:2026}],market:Array(2000).fill({trade_date:'2026-06-30'})};
+ assert.equal(await rpc(db,'data_store_result',[sid,await rpc(db,'data_input_hash',[sid]),payload,'test']),true);
+ const data=await rpc(db,'data_page_models',[[{security_id:sid,period:'2026-06-30'}]]);
+ assert.equal(data.models.length,1);assert.equal(data.models[0].single_rows.length,1);assert.equal(data.models[0].single_rows[0].period,'2026-06-30');
+ assert.equal(data.models[0].annual_rows.length,1);assert.equal(data.models[0].annual_rows[0].year,2026);assert.equal(data.models[0].market,undefined);
+ assert.deepEqual(data.financial.map(f=>f.report_period).sort(),['2026-03-31','2026-06-30']);
+ const annual=await rpc(db,'data_annual_page',[{stock:sid,year:'2025',complete:'pending'},0]);assert.equal(annual.total,1);assert.equal(annual.items.length,1);
+});

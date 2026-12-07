@@ -1,4 +1,4 @@
-import {dataBundle, sourceDetail, sourceAction, marketRecords, requestCalculation} from './data.ts';
+import {dataOptions, dataPage, dataRecordDetail, dataBundle, sourceDetail, sourceAction, marketRecords, requestCalculation} from './data.ts';
 import { authorizedClients, corsHeaders } from '../_shared/supabase.ts';
 import {financialRecords, financialFilters, financialDetail, FinancialQueryError} from './financial.ts';
 import { safeJob, safeSummary } from '../_shared/review.ts';
@@ -73,6 +73,9 @@ Deno.serve(async request => {
   const path = url.pathname.replace(/^.*quarterly-review/,'') || '/summary';
   try {
     if (request.method === 'GET') {
+      if (path === '/data/options') return json(request, await dataOptions(admin));
+      if (path === '/data/page' || path === '/data/navigation') return json(request,await dataPage(admin,url,path.endsWith('/navigation')));
+      if (['/data/dividend','/data/annual-detail','/data/source-record','/data/context'].includes(path)) return json(request,await dataRecordDetail(admin,url,path.slice('/data/'.length)));
       if (path === '/data/bundle') return json(request, await dataBundle(admin));
       if (path === '/data/market') return json(request, await marketRecords(admin, url));
       if (path === '/data/source') return json(request, await sourceDetail(admin, url.searchParams.get('security_id') || '', url.searchParams.get('category') || ''));

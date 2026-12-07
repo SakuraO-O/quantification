@@ -122,16 +122,28 @@ try {
   await page.locator('[data-close="detail-modal"]').click();
   assert(overview.review && Number.isInteger(overview.review.pending_facts), 'Live review summary missing');
   const bundleStarted=Date.now();
-  const bundleResponse = page.waitForResponse(r => r.request().method() === 'GET' && new URL(r.url()).pathname.endsWith('/quarterly-review/data/bundle'),{timeout:90000});
+  const bundleResponse = page.waitForResponse(r => r.request().method() === 'GET' && new URL(r.url()).pathname.endsWith('/quarterly-review/data/page'),{timeout:30000});
   await page.locator('[data-dd-page="data"]').click();
   const bundleReply=await bundleResponse;
-  if(bundleReply.status()!==200){const body=await bundleReply.json();assert.fail(`Data maintenance bundle failed (${bundleReply.status()}: ${body.error||'unknown'})`);}
+  if(bundleReply.status()!==200){const body=await bundleReply.json();assert.fail(`Data maintenance page failed (${bundleReply.status()}: ${body.error||'unknown'})`);}
   const bundleReadMs=Date.now()-bundleStarted;
+  const firstPage=await bundleReply.json();
+  assert.equal(firstPage.page_size,50);assert.equal(firstPage.page,0);
+  assert((firstPage.financial||[]).length<=300,'Financial page transported more than fifty six-metric rows');
+  assert(Buffer.byteLength(JSON.stringify(firstPage))<750000,'Financial page unexpectedly large');
+  assert(bundleReadMs<30000,'Financial first page exceeded 30s');
+  const firstRecord=firstPage.financial?.[0]?.id;
+  if(firstPage.total>50){
+    const nextResponse=page.waitForResponse(r=>r.request().method()==='GET'&&new URL(r.url()).pathname.endsWith('/quarterly-review/data/page')&&new URL(r.url()).searchParams.get('page')==='1',{timeout:30000});
+    await page.locator('[data-dd-page-step="1"]').click();const next=await nextResponse;assert.equal(next.status(),200);
+    const secondPage=await next.json();assert.equal(secondPage.page,1);assert.equal(secondPage.total,firstPage.total);
+    assert(!secondPage.financial.some(r=>r.id===firstRecord),'Duplicate logical row across pages');
+  }
   await expect(page.locator('#financial-prototype')).toBeVisible();
   for (const tab of ['financial','dividend','market','sources']) {
-    const marketReply=tab==='market'?page.waitForResponse(r => r.request().method()==='GET' && new URL(r.url()).pathname.endsWith('/quarterly-review/data/market'),{timeout:90000}):null;
+    const tabReply=page.waitForResponse(r => r.request().method()==='GET' && new URL(r.url()).pathname.endsWith('/quarterly-review/data/'+(tab==='market'?'market':'page'))&&(tab==='market'||new URL(r.url()).searchParams.get('tab')===tab),{timeout:30000});
     await page.locator(`[data-dd-tab="${tab}"]`).click();
-    if(marketReply)assert.equal((await marketReply).status(),200,'Maintenance market request failed');
+    assert.equal((await tabReply).status(),200,'Maintenance '+tab+' request failed');
     await expect(page.locator('#dd-table th').first()).toBeVisible();
     if(tab==='financial'){
       const item=page.locator('[data-dd-open^="financial:"]').first();
@@ -157,7 +169,7 @@ try {
     five_year_rows:window.__trendDashboardRuntime.histories.get('sh600938').history.length,
     status:document.querySelector('#dashboard-publication-status').textContent
   }));
-  console.log(JSON.stringify({production_acceptance:'passed',data_bundle_ms:bundleReadMs,...result,review_counts:{pending_facts:overview.review.pending_facts,pending_years:overview.review.pending_years}}));
+  console.log(JSON.stringify({production_acceptance:'passed',data_first_page_ms:bundleReadMs,data_page_bytes:Buffer.byteLength(JSON.stringify(firstPage)),data_report_rows:firstPage.total,...result,review_counts:{pending_facts:overview.review.pending_facts,pending_years:overview.review.pending_years}}));
 } finally {
   if (browser) await browser.close();
   const response = await fetch(config.supabaseUrl+'/auth/v1/logout?scope=local', {

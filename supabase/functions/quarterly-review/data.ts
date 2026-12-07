@@ -1,5 +1,5 @@
 import type {supabaseClients} from '../_shared/supabase.ts';
-import {FinancialQueryError} from './financial.ts';
+import {FinancialQueryError, financialMetrics} from './financial.ts';
 type Admin = ReturnType<typeof supabaseClients>['admin'];
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const categories = ['financial', 'dividend', 'market'];
@@ -77,38 +77,7 @@ export async function dataBundle(admin: Admin) {
   const annual = await admin.rpc('review_annual_records');
   const hashes = await objectHashes(admin,stocks);
   if (annual.error) throw new Error('data_read_failed');
-  const state = models.map(model => {
-    const actual = hashes[model.security_id] || {};
-    const matches = (source: Record<string,any> | undefined) => {
-      if (!source?.fact_id) return false;
-      const row = financial.find(f => f.id === source.fact_id);
-      const document = sources.find(s => s.id === row?.source_document_id && s.category === 'financial');
-      return Boolean(row?.is_current && row.verification_status === 'verified' && row.version === source.fact_version
-        && String(row.value) === String(source.value) && row.unit === source.unit
-        && (row.revision_basis || null) === (source.revision_basis || null)
-        && row.source_document_id === source.document_id && (row.content_hash || null) === (source.document_hash || null)
-        && (!source.period_proof || (document?.associated_data || []).some((proof: any) => stable(proof) === stable(source.period_proof))));
-    };
-    model.single_rows = (model.single_rows || []).map((row: Record<string,any>) => ({...row,
-      cells: Object.fromEntries(Object.entries(row.cells).map(([key,value]) => {
-        const cell = value as Record<string,any>;
-        const current = Boolean(cell.source && matches(cell.source) && (!cell.minus_source || matches(cell.minus_source)));
-        if (model.input_hashes?.financial !== actual.financial && !current) {
-          let reason = key === 'roe' ? cell.reason || '待补单季值' : '待重算';
-          for (const input of cell.inputs || []) {
-            const candidates = financial.filter(f => f.security_id === model.security_id && f.is_current
-              && f.report_period === input.period && f.metric_code === input.metric
-              && (input.period_types ? input.period_types.includes(f.period_type) : f.period_type !== 'single_quarter'));
-            const fact = candidates.find(f => f.period_type === 'quarter_end') || candidates[0];
-            if (!fact || fact.value == null) {reason = input.missing_reason;break;}
-            if (fact.verification_status !== 'verified') {reason = input.unverified_reason;break;}
-          }
-          return [key,{...cell,value:null,reason,current:false}];
-        }
-        return [key,{...cell,current}];
-      }))}));
-    return {...model, valid: Object.fromEntries(['financial','amount','payout','market'].map(key => [key, Boolean(model.input_hashes?.[key] && model.input_hashes[key] === actual[key])]))};
-  });
+  const state = validateModels(models,financial,sources,hashes);
   // Publication is optional metadata. A read failure cannot assert a current version.
   let published = null;
   const runtime = await admin.rpc('dashboard_runtime_status');
@@ -131,7 +100,12 @@ export async function sourceDetail(admin: Admin, security: string, category: str
     jobs.push(...(result.data || []));
     if ((result.data || []).length < 500) break;
   }
-  return {jobs};
+  const overview=required(await admin.from('data_source_overview').select('*').eq('security_id',security).eq('category',category).maybeSingle());
+  const ids=[...new Set(jobs.flatMap(j=>j.result?.source_ids||[]))];
+  const sources:any[]=[];
+  for(let start=0;start<ids.length;start+=100) sources.push(...required(await admin.from('data_source_records').select('id,category,title,period').eq('security_id',security).eq('category',category).in('id',ids.slice(start,start+100))));
+  const latest=required(await admin.from('data_source_records').select('period').eq('security_id',security).eq('category',category).order('period',{ascending:false,nullsFirst:false}).limit(1));
+  return {jobs,overview,sources,latest_period:latest?.[0]?.period||null};
 }
 
 export async function sourceAction(admin: Admin, body: Record<string, any>, check = false) {
@@ -163,4 +137,149 @@ export async function marketRecords(admin: Admin, url: URL) {
   const result = await admin.rpc('data_market_records',{p_security:security || null,p_start:start || null,p_end:end || null,p_page:Number(page),p_source:p.get('source') || null});
   if (result.error) throw new Error('data_market_failed');
   return result.data;
+}
+
+function validateModels(models: any[], financial: any[], sources: any[], hashes: Record<string,any>) {
+  const factsById = new Map(financial.map(f => [f.id,f]));
+  const sourcesById = new Map(sources.filter(s => s.category==='financial').map(s => [s.id,s]));
+  const factsByInput = new Map<string,any[]>();
+  for (const f of financial) if(f.is_current) {
+    const key=[f.security_id,f.report_period,f.metric_code].join(':');
+    factsByInput.set(key,[...(factsByInput.get(key)||[]),f]);
+  }
+  return models.map(model => {
+    const actual = hashes[model.security_id] || {};
+    const matches = (source: Record<string,any> | undefined) => {
+      if (!source?.fact_id) return false;
+      const row = factsById.get(source.fact_id);
+      const document = sourcesById.get(row?.source_document_id);
+      return Boolean(row?.is_current && row.verification_status === 'verified' && row.version === source.fact_version
+        && String(row.value) === String(source.value) && row.unit === source.unit
+        && (row.revision_basis || null) === (source.revision_basis || null)
+        && row.source_document_id === source.document_id && (row.content_hash || null) === (source.document_hash || null)
+        && (!source.period_proof || (document?.associated_data || []).some((proof: any) => stable(proof) === stable(source.period_proof))));
+    };
+    model.single_rows = (model.single_rows || []).map((row: Record<string,any>) => ({...row,
+      cells: Object.fromEntries(Object.entries(row.cells).map(([key,value]) => {
+        const cell = value as Record<string,any>;
+        const current = Boolean(cell.source && matches(cell.source) && (!cell.minus_source || matches(cell.minus_source)));
+        if (model.input_hashes?.financial !== actual.financial && !current) {
+          let reason = key === 'roe' ? cell.reason || '待补单季值' : '待重算';
+          for (const input of cell.inputs || []) {
+            const candidates = (factsByInput.get([model.security_id,input.period,input.metric].join(':')) || []).filter(f => input.period_types ? input.period_types.includes(f.period_type) : f.period_type !== 'single_quarter');
+            const fact = candidates.find(f => f.period_type === 'quarter_end') || candidates[0];
+            if (!fact || fact.value == null) {reason = input.missing_reason;break;}
+            if (fact.verification_status !== 'verified') {reason = input.unverified_reason;break;}
+          }
+          return [key,{...cell,value:null,reason,current:false}];
+        }
+        return [key,{...cell,current}];
+      }))}));
+    return {...model, valid: Object.fromEntries(['financial','amount','payout','market'].map(key => [key, Boolean(model.input_hashes?.[key] && model.input_hashes[key] === actual[key])]))};
+  });
+}
+
+const pageViews: Record<string,string[]> = {financial:['period','year','quarter','metric'],dividend:['plans','years'],sources:['overview','records']};
+function pageQuery(url: URL) {
+  const p=url.searchParams,tab=p.get('tab')||'financial',view=p.get('view')||pageViews[tab]?.[0],raw=p.get('page')||'0';
+  if (!pageViews[tab]?.includes(view) || !/^\d+$/.test(raw) || Number(raw)>1000000) throw new FinancialQueryError('invalid_data_query');
+  const keys=['stock',...(tab==='financial'?['year',...(view==='metric'?['metric','basis','status','history']:view==='quarter'?['quarter']:view==='period'?['period']:[])]:tab==='dividend'?['year',...(view==='plans'?['stage','status']:['complete'])]:['category',...(view==='overview'?['status']:['source','start','end'])])];
+  const f: Record<string,any>={view};
+  for(const key of keys)if(p.get(key))f[key]=p.get(key);
+  if ((f.stock&&!uuid.test(f.stock)) || (f.year&&!/^[1-9]\d{3}$/.test(f.year))
+    || (f.metric&&!financialMetrics.includes(f.metric)) || (f.basis&&!['annual','year_to_date','quarter_end','single_quarter'].includes(f.basis))
+    || (f.history&&!['true','false'].includes(f.history)) || (f.period&&!['03-31','06-30','09-30','12-31'].includes(f.period))
+    || (f.quarter&&!['1','2','3','4'].includes(f.quarter)) || (f.stage&&!['proposal','approved','implemented'].includes(f.stage))
+    || (f.complete&&!['complete','pending'].includes(f.complete)) || (f.category&&!categories.includes(f.category))
+    || (f.status&&!(tab==='sources'?['attention','normal','pending','running','failed','backoff','ready','paused']:['candidate','verified']).includes(f.status))
+    || [f.start,f.end].some(d=>d&&(!/^\d{4}-\d{2}-\d{2}$/.test(d)||!Number.isFinite(Date.parse(d))||new Date(d).toISOString().slice(0,10)!==d))
+    || (f.start&&f.end&&f.start>f.end)) throw new FinancialQueryError('invalid_data_query');
+  return {tab,view,filters:f,page:Number(raw)};
+}
+function required(result: any) {if(result.error)throw new Error('data_read_failed');return result.data;}
+const safeSource = (source: any) => ({...source,request_params:Object.fromEntries(Object.entries(source.request_params||{}).filter(([key])=>['symbol','security_id','report_period','adjustment','start','end'].includes(key)))});
+export async function dataOptions(admin: Admin) {return required(await admin.rpc('data_detail_options'));}
+export async function pageModels(admin: Admin, keys: any[]) {
+  if (!keys.length)return [];
+  const data=required(await admin.rpc('data_page_models',{p_keys:keys}));
+  const stocks=[...new Set(keys.map(k=>k.security_id))].map(security_id=>({security_id}));
+  const hashes=await objectHashes(admin,stocks);
+  return validateModels(data.models||[],data.financial||[],data.sources||[],hashes);
+}
+export async function dataPage(admin: Admin,url: URL,navigation=false) {
+  const {tab,view,filters:f,page}=pageQuery(url);
+  if(navigation) {
+    if(tab!=='financial')throw new FinancialQueryError('invalid_data_query');
+    return required(await admin.rpc('data_financial_page',{p_filters:f,p_page:page,p_navigation:true}));
+  }
+  let result:any;
+  if(tab==='financial')result=required(await admin.rpc('data_financial_page',{p_filters:f,p_page:page}));
+  else if(tab==='dividend'&&view==='years') result=required(await admin.rpc('data_annual_page',{p_filters:f,p_page:page}));
+  else {
+    if(tab==='sources'&&view==='overview')required(await admin.rpc('data_reap'));
+    const table=tab==='dividend'?'data_dividend_records':view==='overview'?'data_source_overview':'data_source_records';
+    const fields=table==='data_source_records'?'id,security_id,symbol,name,category,period,source,title,document_type,announcement_date,fetched_at':'*';
+    let query=admin.from(table).select(fields,{count:'exact'});
+    if(f.stock)query=query.eq('security_id',f.stock);
+    if(tab==='dividend') {
+      query=query.eq('is_current',true);
+      if(f.year)query=query.eq('fiscal_year',Number(f.year));
+      if(f.stage)query=query.eq('event_stage',f.stage);
+      if(f.status==='verified')query=query.eq('amount_status','verified').eq('total_status','verified');
+      if(f.status==='candidate')query=query.or('amount_status.neq.verified,total_status.neq.verified');
+      query=query.order('report_period',{ascending:false}).order('symbol').order('id');
+    } else {
+      if(f.category)query=query.eq('category',f.category);
+      if(view==='overview') {
+        if(f.status==='attention')query=query.or('error.not.is.null,consecutive_failures.gt.0,state.in.(failed,backoff,ready,paused)');
+        else if(f.status)query=query.eq('state',f.status);
+        query=query.order('symbol').order('category').order('security_id');
+      } else {
+        if(f.source)query=query.eq('source',f.source);
+        if(f.start)query=query.gte('fetched_at',f.start+'T00:00:00+08:00');
+        if(f.end)query=query.lt('fetched_at',new Date(Date.parse(f.end+'T00:00:00+08:00')+86400000).toISOString());
+        query=query.order('fetched_at',{ascending:false}).order('id').order('category');
+      }
+    }
+    const response=await query.range(page*50,page*50+49);required(response);
+    result={items:response.data,total:response.count,page,page_size:50};
+  }
+  const {items,...pagination}=result;
+  const out:any={...pagination,financial:[],dividends:[],annual:[],sources:[],overview:[],models:[]};
+  out[tab==='financial'?'financial':tab==='dividend'?(view==='years'?'annual':'dividends'):view==='overview'?'overview':'sources']=result.items;
+  if ((tab==='financial'&&view==='quarter')||(tab==='dividend'&&view==='years')) {
+    const keys=[...new Map(result.items.map((r:any)=>{const period=r.report_period||r.fiscal_year+'-12-31';return [r.security_id+':'+period,{security_id:r.security_id,period}];})).values()];
+    out.models=await pageModels(admin,keys);
+  }
+  return out;
+}
+async function complete(query: (offset:number)=>any) {
+  const rows:any[]=[];
+  for(let offset=0;;) {const page=required(await query(offset))||[];if(!page.length)return rows;rows.push(...page);offset+=page.length;}
+}
+export async function dataRecordDetail(admin:Admin,url:URL,kind:string) {
+  const p=url.searchParams,id=p.get('id')||'',sid=p.get('security_id')||'',period=p.get('period')||'';
+  if(kind==='source-record') {
+    if(!uuid.test(id)||!categories.includes(p.get('category')||''))throw new FinancialQueryError('invalid_source_object');
+    const item=required(await admin.from('data_source_records').select('*').eq('id',id).eq('category',p.get('category')!).maybeSingle());
+    return {item:item?safeSource(item):null};
+  }
+  if(kind==='dividend') {
+    if(!uuid.test(id))throw new FinancialQueryError('invalid_dividend_id');
+    const item=required(await admin.from('data_dividend_records').select('*').eq('id',id).maybeSingle());
+    if(!item)throw new FinancialQueryError('dividend_record_missing');
+    const history=await complete(offset=>admin.from('data_dividend_records').select('*').eq('security_id',item.security_id).eq('plan_key',item.plan_key).order('version',{ascending:false}).order('id').range(offset,offset+499));
+    const sources=await detailSources(admin,item.security_id,item.report_period);
+    return {item,history,sources,models:await pageModels(admin,[{security_id:item.security_id,period:item.report_period}])};
+  }
+  if(!uuid.test(sid)||!/^\d{4}-\d{2}-\d{2}$/.test(period)||!Number.isFinite(Date.parse(period))||new Date(period).toISOString().slice(0,10)!==period||(kind!=='context'&&!period.endsWith('12-31')))throw new FinancialQueryError('invalid_data_query');
+  const models=await pageModels(admin,[{security_id:sid,period}]);
+  if(kind==='context')return {models};
+  const result=required(await admin.rpc('data_annual_page',{p_filters:{stock:sid,year:period.slice(0,4)},p_page:0}));
+  const financial=required(await admin.from('financial_data_records').select('*').eq('security_id',sid).eq('report_period',period).eq('metric_code','net_profit').eq('period_type','annual').eq('is_current',true));
+  const dividends=await complete(offset=>admin.from('data_dividend_records').select('*').eq('security_id',sid).eq('fiscal_year',Number(period.slice(0,4))).eq('is_current',true).order('id').range(offset,offset+499));
+  return {item:result.items[0],models,financial,dividends,sources:await detailSources(admin,sid,period)};
+}
+async function detailSources(admin:Admin,security:string,period:string) {
+  return complete(offset=>admin.from('source_documents').select('source_document_id,title,source,document_type,report_period,document_url,content_hash,fetched_at,normalized_facts,evidence_scope').eq('security_id',security).eq('report_period',period).order('fetched_at',{ascending:false}).order('source_document_id').range(offset,offset+499));
 }

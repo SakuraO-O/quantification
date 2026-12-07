@@ -780,9 +780,35 @@ async function detailsBackend(page) {
       if(path==='/data/recalculate')return json(route,{job:{job_id:'calculation'}});
       return json(route,{});
     }
-    if(path==='/data/bundle')return json(route,data);
+    if(path==='/data/bundle')throw new Error('Bulk bundle must not be requested');
+    if(path==='/data/options')return json(route,{stocks:data.stocks,financial_years:[...new Set(data.financial.map(r=>r.report_year))],dividend_years:[2025],providers:['cninfo'],market_providers:['eastmoney'],published:data.published});
+    if(path==='/data/page'||path==='/data/navigation') {
+      const p=url.searchParams,tab=p.get('tab'),view=p.get('view'),page=Number(p.get('page')||0),f=Object.fromEntries(p);
+      let rows=tab==='financial'?data.financial:tab==='dividend'?(view==='plans'?data.dividends:data.annual):(view==='overview'?data.overview:data.sources);
+      rows=rows.filter(r=>(!f.stock||r.security_id===f.stock)&&(!f.year||String(r.report_year||r.fiscal_year)===f.year));
+      if(tab==='financial') {
+        rows=rows.filter(r=>view==='metric'?((f.history==='true'||r.is_current)&&(!f.metric||r.metric_code===f.metric)&&(!f.basis||r.period_type===f.basis)&&(!f.status||r.verification_status===f.status)):r.is_current&&(view==='quarter'||r.period_type==='quarter_end'||r.period_type===(r.report_period.endsWith('12-31')?'annual':'year_to_date'))&&(view!=='year'||r.report_period.endsWith('12-31'))&&(view!=='period'||!f.period||r.report_period.endsWith(f.period))&&(view!=='quarter'||!f.quarter||String(Number(r.report_period.slice(5,7))/3)===f.quarter));
+        rows.sort((a,b)=>b.report_period.localeCompare(a.report_period)||a.symbol.localeCompare(b.symbol)||names.findIndex(m=>m[0]===a.metric_code)-names.findIndex(m=>m[0]===b.metric_code)||b.version-a.version||a.id.localeCompare(b.id));
+        if(path==='/data/navigation') {
+          const nav=view==='quarter'?[...new Map(rows.map(r=>[r.security_id+':'+r.report_period,r])).values()].flatMap(r=>names.map(([metric])=>({kind:'calculation',id:r.security_id+':'+r.report_period+':'+metric,security_id:r.security_id,period:r.report_period,metric}))):rows.map(r=>({kind:'financial',id:r.id,current:r.is_current}));
+          return json(route,{items:nav});
+        }
+      } else if(tab==='dividend')rows=rows.filter(r=>view==='plans'?r.is_current&&(!f.stage||r.event_stage===f.stage)&&(!f.status||(r.amount_status==='verified'&&r.total_status==='verified'?'verified':'candidate')===f.status):!f.complete||(r.status==='complete'?'complete':'pending')===f.complete);
+      else rows=rows.filter(r=>(!f.category||r.category===f.category)&&(!f.status||(f.status==='attention'?Boolean(r.error||r.consecutive_failures>0||['failed','backoff','ready','paused'].includes(r.state)):r.state===f.status)));
+      let total=rows.length;
+      if(tab==='financial'&&view!=='metric') {
+        const keys=[...new Set(rows.map(r=>r.security_id+':'+r.report_period))];total=keys.length;const selected=new Set(keys.slice(page*50,page*50+50));rows=rows.filter(r=>selected.has(r.security_id+':'+r.report_period));
+      } else rows=rows.slice(page*50,page*50+50);
+      const out={financial:[],dividends:[],annual:[],sources:[],overview:[],models:data.models,total,page,page_size:50,items:rows};
+      out[tab==='financial'?'financial':tab==='dividend'?(view==='plans'?'dividends':'annual'):view==='overview'?'overview':'sources']=rows;
+      return json(route,out);
+    }
+    if(path==='/data/context')return json(route,{models:data.models});
+    if(path==='/data/dividend'){const item=data.dividends.find(r=>r.id===url.searchParams.get('id'));return json(route,{item,history:data.dividends.filter(r=>r.plan_key===item.plan_key),sources:data.sources.filter(s=>s.period===item.report_period),models:data.models});}
+    if(path==='/data/annual-detail'){const item=data.annual.find(r=>String(r.fiscal_year)===url.searchParams.get('period').slice(0,4));return json(route,{item,financial:data.financial,dividends:data.dividends,sources:data.sources.filter(s=>s.period===item.fiscal_year+'-12-31'),models:data.models});}
+    if(path==='/data/source-record')return json(route,{item:data.sources.find(s=>s.id===url.searchParams.get('id'))});
     if(path.startsWith('/financial/detail/')){const item=data.financial.find(r=>r.id===path.split('/').pop());return json(route,{item,history:data.financial.filter(r=>r.metric_code===item.metric_code&&r.report_period===item.report_period).sort((a,b)=>b.version-a.version),sources:sources.filter(s=>s.period===item.report_period)});}
-    if(path==='/data/source')return json(route,{jobs});
+    if(path==='/data/source')return json(route,{jobs,overview:data.overview.find(r=>r.category===url.searchParams.get('category')),sources:data.sources,latest_period:'2026-06-30'});
     if(path==='/data/market')return json(route,{items:[{...stock,current:true,calculated_at:'2026-12-06T01:00:00Z',m:{trade_date:'2026-12-05',raw_close:20,open:19.8,high:20.2,low:19.5,close:20,source:'eastmoney',raw_close_source:'tencent',volume:123456,volume_unit:null,signal:{ma20:19,calculation_version:'trend-v2.4.0'}}}],total:1,page:0,page_size:50});
     if(path==='/summary')return json(route,{revision:0,pending_facts:0,pending_publish:0});
     return json(route,{items:[]});
@@ -876,7 +902,7 @@ test('a saved financial fact is not reported as unsaved when the following page 
  await page.locator('[data-dd-open^="financial:"]').first().click();
  await page.locator('[data-dd-form=edit]').click();await page.locator('[name=value]').fill('123');
  await page.locator('[name=evidence_id]').selectOption('33333333-3333-3333-3333-333333333333');
- await page.route('**/functions/v1/quarterly-review/data/bundle',route=>json(route,{error:'unavailable'},500));
+ await page.route('**/functions/v1/quarterly-review/data/page?**',route=>json(route,{error:'unavailable'},500));
  await page.locator('#dd-save-form [type=submit]').click();
  await expect(page.locator('#financial-detail')).toContainText('核实结果已保存');
  await expect(page.locator('#dd-message')).toContainText('当前仍是保存前数据');
@@ -907,9 +933,31 @@ test('annual rows without scheme results explain missing values without claiming
 
 test('a slow data read can finish without polling replacing its in-flight response',async({page})=>{
  await page.clock.install();await detailsBackend(page);let release;const gate=new Promise(resolve=>{release=resolve;});let reads=0;
- await page.route('**/functions/v1/quarterly-review/data/bundle',async route=>{reads++;await gate;await route.fallback();});
+ await page.route('**/functions/v1/quarterly-review/data/page?**',async route=>{reads++;await gate;await route.fallback();});
  await login(page);await page.locator('[data-dd-page=data]').click();await expect.poll(()=>reads).toBe(1);
  await page.clock.fastForward(20000);expect(reads).toBe(1);
  release();await expect(page.locator('#dd-table tbody tr')).not.toHaveCount(0);
  await page.clock.fastForward(10000);await expect.poll(()=>reads).toBe(2);
+});
+
+
+test('financial pages query only current logical rows, retain cross-page navigation and ignore hidden filters',async({page})=>{
+ const state=await detailsBackend(page),template=state.data.financial[0];state.data.financial=[];
+ for(let year=2000;year<2026;year++)for(const month of ['03-31','06-30','09-30','12-31'])for(let mi=0;mi<6;mi++)state.data.financial.push({...template,id:`paged-${year}-${month}-${mi}`,report_period:`${year}-${month}`,report_year:year,metric_code:['revenue','net_profit','deducted_net_profit','operating_cashflow','roe','asset_liability_ratio'][mi],is_current:true,period_type:mi===5?'quarter_end':month==='12-31'?'annual':'year_to_date'});
+ const requests=[];page.on('request',r=>{if(r.url().includes('/quarterly-review/data/'))requests.push(new URL(r.url()));});
+ await openDetails(page);await expect(page.locator('#dd-pages')).toContainText('共 104 条');await expect(page.locator('#dd-table tbody tr')).toHaveCount(50);
+ expect(requests.some(u=>u.pathname.endsWith('/bundle'))).toBe(false);
+ const first=await page.locator('[data-dd-open^="financial:"]').first().getAttribute('data-dd-open');
+ await page.locator('[data-dd-page-step="1"]').click();await expect(page.locator('#dd-pages')).toContainText('2 / 3');
+ const next=await page.locator('[data-dd-open^="financial:"]').first().getAttribute('data-dd-open');expect(next).not.toBe(first);
+ expect(requests.filter(u=>u.pathname.endsWith('/page')).at(-1).searchParams.get('page')).toBe('1');
+ // At the end of page one, next follows the captured global row-major order.
+ await page.locator('[data-dd-page-step="-1"]').click();await expect(page.locator('#dd-pages')).toContainText('1 / 3');
+ const lastId=await page.locator('[data-dd-open^="financial:"]').last().getAttribute('data-dd-open');
+ await page.locator(`[data-dd-open="${lastId}"]`).click();await expect(page.locator('[data-dd-next]')).toBeEnabled();
+ await page.locator('[data-dd-next]').click();await expect(page.locator('#financial-detail')).toContainText(state.data.financial.find(r=>'financial:'+r.id===next).report_period);
+ await page.locator('[data-dd-close]').click();
+ await page.locator('[data-dd-view=metric]').click();await page.locator('[data-dd-filter=metric]').selectOption('revenue');await expect(page.locator('#dd-pages')).toContainText('共 104 条');
+ await page.locator('[data-dd-view=year]').click();await expect(page.locator('#dd-pages')).toContainText('共 26 条');
+ const query=requests.filter(u=>u.pathname.endsWith('/page')).at(-1).searchParams;expect(query.has('metric')).toBe(false);expect(query.has('history')).toBe(false);
 });
