@@ -175,8 +175,12 @@
       table(['股票','报告年度','已实施 / 元/股','已批准未实施 / 元/股','全年每股分红','股息率','股利支付率','年度查全','最近确认','操作'],pageRows(rows).map(r=>{
         const model=modelFor(r.security_id),values=model?.annual_rows?.find(y=>y.year===r.fiscal_year);
         const amountValid=model?.valid.amount,profitValid=model?.valid.payout;
-        const part=(key,statusKey)=>amountValid&&values?(values[statusKey]==='暂无记录'?'暂无记录':number(values[key],4)):'—';
-        return `<tr><td>${stockLabel(r)}</td><td>${r.fiscal_year}</td><td>${part('implemented_dividend_per_share','implemented_dividend_status')}<small class="dv-sub">${r.status!=='complete'?'已核实部分':''}</small></td><td>${part('approved_dividend_per_share','approved_dividend_status')}</td><td>${number(amountValid?values?.last_year_dividend:null,4)}<small class="dv-sub">${escape(amountValid?values?.dividend_yield_issue||'':'待重算')}</small></td><td>${percent(amountValid?values?.dividend_yield:null)}<small class="dv-sub">${escape(amountValid?values?.dividend_yield_issue||'':'待重算')}</small></td><td>${percent(profitValid?values?.payout_ratio:null)}<small class="dv-sub">${escape(profitValid?values?.payout_issue||'':'待重算')}</small></td><td>${r.status==='complete'?'已查全':r.ready?'待查全':'等待年报'}</td><td>${time(r.reviewed_at)}</td><td><button class="su-link" data-dd-open="annual:${r.security_id}:${r.fiscal_year}">查看 / 查全</button></td></tr>`;
+        const missingReason=r.ready?'年度事项待确认':'等待年报';
+        const amountReason=amountValid?(values?.dividend_yield_issue||(!values?missingReason:'')):'待重算';
+        const payoutReason=profitValid?(values?.payout_issue||(!values?missingReason:'')):'待重算';
+        const partial=amountValid&&values&&r.status!=='complete'&&['implemented_dividend_status','approved_dividend_status'].some(key=>values[key]==='已核验')?'已核实部分':'';
+        const part=(key,statusKey)=>amountValid&&values?(values[statusKey]==='暂无记录'?'暂无记录':number(values[key],4)):`—<small class="dv-sub">${escape(amountReason||missingReason)}</small>`;
+        return `<tr><td>${stockLabel(r)}</td><td>${r.fiscal_year}</td><td>${part('implemented_dividend_per_share','implemented_dividend_status')}<small class="dv-sub">${partial}</small></td><td>${part('approved_dividend_per_share','approved_dividend_status')}</td><td>${number(amountValid?values?.last_year_dividend:null,4)}<small class="dv-sub">${escape(amountReason)}</small></td><td>${percent(amountValid?values?.dividend_yield:null)}<small class="dv-sub">${escape(amountReason)}</small></td><td>${percent(profitValid?values?.payout_ratio:null)}<small class="dv-sub">${escape(payoutReason)}</small></td><td>${r.status==='complete'?'已查全':r.ready?'待查全':'等待年报'}</td><td>${time(r.reviewed_at)}</td><td><button class="su-link" data-dd-open="annual:${r.security_id}:${r.fiscal_year}">查看 / 查全</button></td></tr>`;
       }));
     }
   }

@@ -894,3 +894,13 @@ test('changed inputs cannot claim an old cached publication as their adopted ver
  await expect(page.locator('#financial-detail')).toContainText('未关联发布记录');
  await expect(page.locator('#financial-detail')).not.toContainText('published-old-fixture');
 });
+
+test('annual rows without scheme results explain missing values without claiming verified amounts',async({page})=>{
+ const state=await detailsBackend(page);state.data.models[0].annual_rows=[];state.data.annual[0].ready=false;
+ await openDetails(page);await page.locator('[data-dd-tab=dividend]').click();await page.locator('[data-dd-view=years]').click();
+ await expect(page.locator('#dd-table tbody')).toContainText('等待年报');
+ await expect(page.locator('#dd-table tbody')).not.toContainText('已核实部分');
+ state.data.annual[0].ready=true;await page.locator('[data-dd-refresh]').click();
+ await expect(page.locator('#dd-table tbody')).toContainText('年度事项待确认');
+ await expect(page.locator('#dd-table tbody')).not.toContainText('已核实部分');
+});
