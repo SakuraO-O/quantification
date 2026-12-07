@@ -252,7 +252,7 @@ class FundamentalSynchronizer:
                 if value is None:
                     continue
                 candidates.append({"report_period": report_period, "metric_code": metric_code, "value": value,
-                    "unit": unit, "period_type": period_type, "announcement_date": notice_date,
+                    "unit": unit, "period_type": "quarter_end" if metric_code in ("asset_liability_ratio", "interest_debt_ratio", "capital_ratio", "non_performing_loan_ratio", "provision_coverage") else period_type, "announcement_date": notice_date,
                     "document_key": (record_id, content_hash)})
         if cashflow is not None and "NETCASH_OPERATE" in cashflow.columns:
             cash_rows = latest_periods(cashflow.to_dict("records"), 44)
@@ -275,8 +275,17 @@ class FundamentalSynchronizer:
                     "value": value, "unit": "CNY",
                     "period_type": "annual" if (report_period.month, report_period.day) == (12, 31) else "year_to_date",
                     "announcement_date": notice_date, "document_key": (record_id, content_hash)})
+        for document in documents:
+            document_key = (document["source_record_id"], document["content_hash"])
+            document["normalized_facts"] = [
+                {"report_period": item["report_period"].isoformat(), "metric_code": item["metric_code"],
+                 "value": format(Decimal(str(item["value"])), "f"), "unit": item["unit"], "period_type": item["period_type"]}
+                for item in candidates if item["document_key"] == document_key
+            ]
         saved_documents = self.store.upsert("source_documents", documents, "source,source_record_id,content_hash")
         document_ids = {(row["source_record_id"], row["content_hash"]): row["source_document_id"] for row in saved_documents}
+        self._last_source_ids = list(document_ids.values())
+        self._changed_periods = []
         received = len(candidates)
         review_changed = 0
         observe = getattr(self.store, "observe_review_fact", None)
@@ -290,10 +299,12 @@ class FundamentalSynchronizer:
                 fact = {key: value for key, value in item.items() if key != "document_key"}
                 result = observe("financial", sid, fact, document_ids[item["document_key"]])
                 review_changed += bool(result.get("changed"))
+                if result.get("changed"):
+                    self._changed_periods.append(str(item["report_period"]))
             candidates = remaining
-        history = self.store.select("financial_facts", select="financial_fact_id,report_period,metric_code,value,version,source_document_id,verification_status,is_current",
+        history = self.store.select("financial_facts", select="financial_fact_id,report_period,metric_code,period_type,value,version,source_document_id,verification_status,is_current",
             filters={"security_id": f"eq.{sid}"}, order="report_period.asc,metric_code.asc,version.asc")
-        current = {(str(row["report_period"]), row["metric_code"]): row for row in history if row.get("is_current")}
+        current = {(str(row["report_period"]), row["metric_code"], row["period_type"]): row for row in history if row.get("is_current")}
         versions: dict[tuple[str, str], int] = {}
         for row in history:
             identity = (str(row["report_period"]), row["metric_code"])
@@ -303,7 +314,7 @@ class FundamentalSynchronizer:
         for item in candidates:
             source_document_id = document_ids[item.pop("document_key")]
             identity = (item["report_period"].isoformat(), item["metric_code"])
-            prior = current.get(identity)
+            prior = current.get((*identity, item["period_type"]))
             # Formal-report values are authoritative; a later provider poll
             # cannot silently replace a reviewed fact or its source.
             if prior and prior.get("verification_status") == "verified":
@@ -312,6 +323,7 @@ class FundamentalSynchronizer:
                 continue
             if prior:
                 replaced.append(prior["financial_fact_id"])
+            self._changed_periods.append(str(item["report_period"]))
             changed_rows.append({"security_id": sid, **item, "source_document_id": source_document_id,
                 "version": versions.get(identity, 0) + 1, "is_current": True,
                 "verification_status": "candidate"})
@@ -361,7 +373,9 @@ class FundamentalSynchronizer:
                                  or _date(raw.get("业绩披露日期")))
             ex_date = _date(raw.get("除权除息日"))
             fiscal_year = report_period.year
-            cash_per_share = float(Decimal(str(cash_per_ten or 0)) / 10)
+            if cash_per_ten is None:
+                raise ValueError("来源未提供现金金额，不能将缺失当作零分红；保留既有事实")
+            cash_per_share = float(Decimal(str(cash_per_ten)) / 10)
             code = _stock_code(asset)
             record_id = f"{code}:{report_period.isoformat()}:{ex_date or 'unannounced'}:{stage}"
             content_hash = payload_hash({"code": code, "report_period": report_period,
@@ -376,8 +390,8 @@ class FundamentalSynchronizer:
                 "event_stage": stage, "announcement_id": record_id, "is_current": True,
                 "verification_status": "candidate",
                 "cash_dividend_per_share": cash_per_share, "ex_date": ex_date, "announcement_date": announcement_date,
-                "bonus_shares_per_share": float(Decimal(str(bonus_per_ten or 0)) / 10),
-                "transfer_shares_per_share": float(Decimal(str(transfer_per_ten or 0)) / 10),
+                "bonus_shares_per_share": float(Decimal(str(bonus_per_ten)) / 10) if bonus_per_ten is not None else None,
+                "transfer_shares_per_share": float(Decimal(str(transfer_per_ten)) / 10) if transfer_per_ten is not None else None,
                 "document_key": (record_id, content_hash)})
         identities = [row["announcement_id"] for row in candidates]
         if len(identities) != len(set(identities)):
@@ -394,6 +408,8 @@ class FundamentalSynchronizer:
             raise ValueError("分红来源按报告期返回的已实施事件少于已核验历史，拒绝缩减")
         saved_documents = self.store.upsert("source_documents", documents, "source,source_record_id,content_hash")
         document_ids = {(row["source_record_id"], row["content_hash"]): row["source_document_id"] for row in saved_documents}
+        self._last_source_ids = list(document_ids.values())
+        self._changed_periods = []
         # Remove the in-memory join key before serializing the event.  Sending
         # it to PostgREST would make it look for a non-existent
         # ``dividend_events.document_key`` column and reject the whole batch.
@@ -416,6 +432,8 @@ class FundamentalSynchronizer:
                 fact |= {"value": row["cash_dividend_per_share"], "plan_key": plan_key}
                 result = observe("dividend", sid, fact, row["source_document_id"])
                 changed += bool(result.get("changed"))
+                if result.get("changed"):
+                    self._changed_periods.append(str(row["report_period"]))
             return len(rows), changed
         new_rows = [row for row in rows if row["announcement_id"] not in existing]
         updated = 0
@@ -467,8 +485,10 @@ class FundamentalSynchronizer:
 
     def current_assessment(self, asset: dict) -> dict | None:
         sid = security_id(asset["symbol"], asset["market"])
-        rows = self.store.select("financial_facts", select="report_period,metric_code,value", filters={
-            "security_id": f"eq.{sid}", "is_current": "eq.true", "period_type": "eq.annual", "verification_status": "eq.verified"}, order="report_period.asc")
+        rows = self.store.select("financial_facts", select="report_period,metric_code,value,period_type", filters={
+            "security_id": f"eq.{sid}", "is_current": "eq.true", "verification_status": "eq.verified"}, order="report_period.asc")
+        rows = [row for row in rows if str(row.get("report_period", "")).endswith("12-31")
+                and row.get("period_type") in ("annual", "quarter_end")]
         latest_period, current = self._latest_by_metric(rows)
         if latest_period is None:
             return None
@@ -514,6 +534,24 @@ class FundamentalSynchronizer:
             "calculation_version": f"eq.{self.calculation_version}"}, limit=1)
         self.store.upsert("fundamental_assessments", payload, "security_id,report_period,calculation_version")
         return not existing
+
+    def sync_category(self, asset: dict, category: str) -> dict:
+        """Execute exactly the requested source category, retaining real source facts."""
+        code = _stock_code(asset)
+        with _source_timeout(SOURCE_TIMEOUT_SECONDS):
+            if category == "financial":
+                finance = self.source.finance(f"{code}.{_market_suffix(asset)}")
+                cashflow = self.source.cashflow(f"{_market_suffix(asset)}{code}") if self.source.cashflow else None
+                received, changed = self._write_finance(asset, finance, cashflow)
+                self._write_assessment(asset)
+            elif category == "dividend":
+                received, changed = self._write_dividends(asset, self.source.dividends(code))
+            else:
+                raise ValueError("未知来源类别")
+        return {"status": "succeeded" if changed else "skipped", "rows_received": received,
+                "rows_changed": changed, "source_ids": getattr(self, "_last_source_ids", []),
+                "first_affected_date": min(self._changed_periods) if getattr(self, "_changed_periods", []) else None,
+                "message": "已保存来源变化" if changed else "来源内容无变化"}
 
     def sync_asset(self, asset: dict, *, today: date | None = None, force: bool = False, run_id: str | None = None) -> SyncResult:
         today = today or datetime.now().date()
@@ -610,7 +648,26 @@ class FundamentalSynchronizer:
 
     def sync_assets(self, assets: list[dict], *, trigger_type: str = "schedule", today: date | None = None, force: bool = False) -> list[SyncResult]:
         run_id = self.store.start_run("sync_fundamentals", trigger_type)
-        results = [self.sync_asset(asset, today=today, force=force, run_id=run_id) for asset in assets if asset.get("asset_type") == "股票" and asset.get("market") == "CN"]
+        if isinstance(self.store, SupabaseStore):
+            from .data_details import scheduled_source
+            results = []
+            for asset in assets:
+                if asset.get("asset_type") != "股票" or asset.get("market") != "CN":
+                    continue
+                if not force and not _window_is_due(today or date.today()):
+                    results.append(SyncResult(asset["symbol"], self.dataset_key(asset), "skipped", message="非披露窗口，按周抓取以控制免费额度"))
+                    continue
+                for category in ("financial", "dividend"):
+                    try:
+                        result = scheduled_source(self.store, asset, category, trigger_type)
+                    except Exception as exc:
+                        result = SyncResult(asset["symbol"], f"{category}:{asset['symbol']}", "failed", message=str(exc))
+                    results.append(result)
+                    self.store.add_run_item(run_id, dataset_key=result.dataset_key, status=result.status,
+                        rows_received=result.rows_received, rows_changed=result.rows_changed,
+                        first_affected_date=result.first_affected_date, message=result.message)
+        else:
+            results = [self.sync_asset(asset, today=today, force=force, run_id=run_id) for asset in assets if asset.get("asset_type") == "股票" and asset.get("market") == "CN"]
         failed = sum(result.status == "failed" for result in results)
         self.store.finish_run(run_id, "partial" if failed else "succeeded", {"assets": len(results), "failed": failed,
                               "rows_received": sum(result.rows_received for result in results),

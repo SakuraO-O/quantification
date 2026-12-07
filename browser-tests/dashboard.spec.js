@@ -149,100 +149,6 @@ async function login(page) {
   await page.locator('#auth-submit').click();
 }
 
-async function reviewBackend(page) {
-  const summary={pending_facts:3,pending_years:1,auto:1,manual:0,pending_publish:0,published_revision:0,revision:0,worker:{state:'online',seen_at:new Date().toISOString()}};
-  const source={source_document_id:'doc',document_url:'https://static.cninfo.com.cn/test.pdf',content_hash:'a'.repeat(64),source:'official-review',title:'2025年度报告',document_type:'annual_report',report_period:'2025-12-31',announcement_date:'2026-03-01'};
-  let records=[0,1,2].map(i=>({id:`fact-${i}`,kind:'financial',security_id:'sid',symbol:'sh600900',name:'长江电力',report_period:'2025-12-31',metric_code:'net_profit',metric_name:i?'营业收入':'归母净利润',value:'100.123456',unit:'CNY',period_type:'annual',status:i===2?'failed':'diff',version:1,fact_hash:`hash-${i}`,source:'eastmoney',document_url:source.document_url,source_document_id:'doc',metadata_complete:true,verification_status:'candidate',fields:{},review_data:{ready:i<2,note:'已查阅年报',evidence_id:'doc',checked_at:'2026-11-23T02:14:00Z',reference:{value:'99.123456',source:'Wind',unit:'CNY',difference:'1',difference_ratio:'1.01'},reason:i===2?'本地授权失效':'数值存在差异'}}));
-  records.push({...records[0],id:'auto',status:'auto',verification_status:'verified',review_data:{checked_at:'2026-11-23T02:14:00Z',reference:{value:'100.123456',source:'Wind',unit:'CNY'}}});
-  const years=[{security_id:'sid',name:'长江电力',symbol:'sh600900',fiscal_year:2025,version:0,ready:true,status:'pending',positive_plans:0,unresolved:0},{security_id:'sid',name:'长江电力',symbol:'sh600900',fiscal_year:2026,version:0,ready:false,status:'pending',positive_plans:0,unresolved:0}];
-  const review={writes:[],conflict:false,readError:false,records,summary};
-  const state=await mockBackend(page,{reviewSummary:summary,reviewHandler:async(route,url,request)=>{
-    const path=url.pathname.replace('/functions/v1/quarterly-review','');
-    if(review.readError)return json(route,{error:'review_status_failed'},500);
-    if(request.method()==='POST') {
-      const body=JSON.parse(request.postData());review.writes.push({path,body});
-      if(review.conflict)return json(route,{error:'review_version_changed'},409);
-      if(path==='/confirm'){for(const update of body.items){const item=records.find(r=>r.id===update.id);item.verification_status='verified';item.status='manual';if(update.mode==='custom')item.value=update.value;}summary.pending_facts-=body.items.length;summary.manual+=body.items.length;summary.pending_publish++;}
-      if(path==='/metadata'){const item=records.find(r=>r.id===body.items[0].id);Object.assign(item,body.items[0].changes);item.review_data={};item.status='pending';item.version++;}
-      if(path==='/mark_ready'){for(const update of body.items){const item=records.find(r=>r.id===update.id);item.review_data={...item.review_data,ready:true,note:update.note,evidence_id:update.evidence_id};}}
-      if(path==='/annual'){summary.pending_years=0;years[0].status='complete';summary.pending_publish++;}
-      if(path==='/enqueue'||path==='/enqueue-all'){if(summary.worker?.state!=='online')return json(route,path==='/enqueue-all'?{queued:0,skipped:true,reason:'worker_offline'}:{result:[{state:'skipped',reason:'worker_offline'}]});review.active=true;}
-      return json(route,{result:[]});
-    }
-    if(path==='/summary')return json(route,summary);
-    if(path==='/filters')return json(route,{stocks:[{security_id:'sid',name:'长江电力',symbol:'sh600900'}],periods:['2025-12-31']});
-    if(path==='/records'){const tab=url.searchParams.get('tab');let items=records.filter(r=>tab==='pending'?r.verification_status!=='verified':tab==='auto'?r.status==='auto':r.status==='manual');const status=url.searchParams.get('status');if(status)items=items.filter(r=>r.status===status);return json(route,{items,total:items.length});}
-    if(path==='/annual')return json(route,{items:years});
-    if(path==='/sources')return json(route,{items:[source]});
-    if(path.startsWith('/detail/'))return json(route,{item:records.find(r=>r.id===path.split('/').pop()),sources:[source],jobs:review.active?[{state:'queued'}]:review.cancelled?[{state:'cancelled',error:'本地执行器离线'}]:[],events:[{event_type:'verification',created_at:'2026-11-23T02:14:00Z',data:{reason:'校验发现差异',original:{value:'100.123456'}}}]});
-    return json(route,{items:[]});
-  }});
-  return {...state,review};
-}
-
-test('review workbench separates report period, shows full years, and preserves normal dashboard layout',async({page})=>{
-  const state=await reviewBackend(page);await login(page);
-  await expect(page.locator('#review-entry')).toHaveText('待核实 4');
-  await page.locator('#review-entry').click();
-  await expect(page.locator('#review-list th').filter({hasText:/^股票$/})).toBeVisible();
-  await expect(page.locator('#review-list th').filter({hasText:/^报告期$/})).toBeVisible();
-  await expect(page.locator('#review-list')).toContainText('2026-11-23 10:14:00');
-  await page.screenshot({path:test.info().outputPath('trend-review-workbench.png')});
-  await page.locator('[data-detail-index="0"]').click();await expect(page.locator('#review-detail')).toContainText('2026-11-23 10:14:00');
-  await expect(page.locator('#review-detail')).toContainText('100.123456');
-  await page.locator('#review-detail [data-action=close]').first().click();
-  await page.locator('[data-review-tab=auto]').click();await expect(page.locator('#review-list')).toContainText('自动通过');
-  expect(state.review.writes).toEqual([]);
-});
-
-test('manual edit previews old and new values, cancellation preserves input, and success changes category',async({page})=>{
-  const {review}=await reviewBackend(page);await login(page);await page.locator('#review-entry').click();await page.locator('[data-detail-index="0"]').click();
-  await page.locator('#review-adopt-form [name=mode]').selectOption('custom');
-  await expect(page.locator('[data-action=ready]')).toBeDisabled();
-  await page.locator('#review-adopt-form [name=value]').fill('110.000001');await page.locator('#review-adopt-form [name=note]').fill('核对原始年报后修正');await page.locator('#review-adopt-form [name=reviewed]').check();
-  await page.locator('#review-adopt-form [type=submit]').click();await expect(page.locator('#review-confirm')).toContainText('100.123456 → 采用值 110.000001');
-  await page.locator('[data-confirm=cancel]').click();expect(review.writes).toEqual([]);await expect(page.locator('#review-adopt-form [name=value]')).toHaveValue('110.000001');
-  await page.locator('#review-adopt-form [type=submit]').click();await page.locator('[data-confirm=submit]').click();
-  await expect(page.locator('#review-detail')).not.toBeVisible();await expect(page.locator('#review-entry')).toHaveText('待核实 3');
-  expect(review.writes[0].body.items[0].value).toBe('110.000001');
-  await page.locator('[data-review-tab=manual]').click();await page.locator('[data-detail-index="0"]').click();await expect(page.locator('#review-detail')).toContainText('110.000001');
-});
-
-test('batch selection excludes unchecked records and transaction conflicts keep the confirmation open',async({page})=>{
-  const {review}=await reviewBackend(page);await login(page);await page.locator('#review-entry').click();
-  await expect(page.locator('[data-review-select="fact-2"]')).toBeDisabled();await page.locator('#review-select-all').check();
-  await page.locator('[data-review=batch]').click();await expect(page.locator('#review-confirm')).toContainText('2 项');
-  review.conflict=true;await page.locator('[data-confirm=submit]').click();await expect(page.locator('#review-confirm-error')).toContainText('数据版本已变化');
-  expect(review.summary.pending_facts).toBe(3);review.conflict=false;await page.locator('[data-confirm=submit]').click();await expect(page.locator('#review-entry')).toHaveText('待核实 2');
-});
-
-test('metadata repair submits a new candidate with full source precision',async({page})=>{
-  const {review}=await reviewBackend(page);await login(page);await page.locator('#review-entry').click();await page.locator('[data-detail-index="0"]').click();await page.locator('[data-action=metadata]').click();
-  await expect(page.locator('#review-metadata-form [name=revision_basis]')).toHaveValue('');
-  await page.locator('#review-metadata-form [name=revision_basis]').selectOption('original_report');
-  await page.locator('#review-metadata-form [name=value]').fill('100.12345678901234');await page.locator('#review-metadata-form [name=note]').fill('修正原始来源转录');await page.locator('#review-metadata-form [name=reviewed]').check();
-  await page.locator('#review-metadata-form [type=submit]').click();await expect(page.locator('#review-confirm')).toContainText('保存后仍需重新核实');await page.locator('[data-confirm=submit]').click();
-  await expect(page.locator('#review-detail')).not.toBeVisible();expect(review.writes[0].path).toBe('/metadata');expect(review.writes[0].body.items[0].changes.value).toBe('100.12345678901234');expect(review.writes[0].body.items[0].changes.revision_basis).toBe('original_report');
-});
-
-test('annual zero conclusion is explicit and waiting years do not allow completion',async({page})=>{
-  const {review}=await reviewBackend(page);await login(page);await page.locator('#review-entry').click();await page.locator('[data-review-tab=annual]').click();
-  await page.locator('[data-annual-index="1"]').click();await expect(page.locator('#review-annual-form [type=submit]')).toBeDisabled();await page.locator('#review-detail [data-action=close]').click();
-  await page.locator('[data-annual-index="0"]').click();await page.locator('#review-annual-form [name=conclusion]').selectOption('zero');await page.locator('#review-annual-form [name=evidence_id]').selectOption('doc');
-  await page.locator('#review-annual-form [name=note]').fill('年报及全年公告明确无现金分红');await page.locator('#review-annual-form [name=reviewed]').check();await page.locator('#review-annual-form [name=scope_checked]').check();await page.locator('#review-annual-form [name=zero_confirmed]').check();
-  await page.locator('#review-annual-form [type=submit]').click();await expect(page.locator('#review-confirm')).toContainText('全年无现金分红');await page.locator('[data-confirm=submit]').click();await expect(page.locator('#review-detail')).not.toBeVisible();expect(review.writes[0].body.zero_confirmed).toBe(true);
-});
-
-test('online validation can retry and queued tasks block manual overwrites',async({page})=>{
-  const {review}=await reviewBackend(page);await login(page);await page.locator('#review-entry').click();await page.locator('[data-detail-index="2"]').click();await expect(page.locator('#review-detail')).toContainText('校验失败');await page.locator('[data-action=retry]').click();
-  await expect(page.locator('[data-action=retry]')).toHaveText('已排队 / 校验中');await expect(page.locator('#review-adopt-form [type=submit]')).toBeDisabled();expect(review.writes[0].path).toBe('/enqueue');
-});
-
-test('review read failures never become a false zero or completed state',async({page})=>{
-  const {review}=await reviewBackend(page);await login(page);review.readError=true;await page.locator('#review-entry').click();await expect(page.locator('#review-list')).toContainText('读取失败');await expect(page.locator('#review-message')).toContainText('操作未完成');
-  await page.locator('[data-review=close-work]').click();await page.locator('#dashboard-logout').click();await expect(page.locator('#review-entry')).not.toBeVisible();expect(review.writes).toEqual([]);
-});
-
 test('new review revision invalidates fundamentals cache even when publication version is unchanged',async({page})=>{
   const state=await mockBackend(page,{reviewSummary:{revision:1,pending_facts:0,pending_years:0,pending_publish:0}});
   await login(page);await page.locator('.tab[data-view="stock"]').click();await page.locator('#stock-body tr').click();
@@ -251,19 +157,7 @@ test('new review revision invalidates fundamentals cache even when publication v
   await page.evaluate(()=>window.TrendDashboardRuntime.refresh());
   await expect(page.locator('#detail-modal')).toBeVisible();
   await expect.poll(()=>state.requests.slice(count).filter(p=>p.includes('dashboard-api/asset/600900')).length).toBe(1);
-  await expect(page.locator('#review-entry')).toHaveText('待核实 1');
-});
-
-test('no pending data removes the reminder and renders an explicit empty state',async({page})=>{
-  const {review}=await reviewBackend(page);review.records.splice(0,3);review.summary.pending_facts=0;review.summary.pending_years=0;
-  await login(page);await expect(page.locator('#review-entry')).toHaveText('季度核实');await page.locator('#review-entry').click();
-  await expect(page.locator('#review-list')).toContainText('当前筛选下没有记录');await expect(page.locator('[data-review=batch]')).toBeDisabled();
-});
-
-test('marking evidence checked automatically selects that fact for the next batch',async({page})=>{
-  const {review}=await reviewBackend(page);await login(page);await page.locator('#review-entry').click();await page.locator('[data-detail-index="2"]').click();
-  await page.locator('#review-adopt-form [name=note]').fill('已核对年报，候选金额正确');await page.locator('#review-adopt-form [name=reviewed]').check();await page.locator('[data-action=ready]').click();
-  await expect(page.locator('[data-review-select="fact-2"]')).toBeChecked();await expect(page.locator('[data-review=batch]')).toContainText('（1）');expect(review.writes[0].path).toBe('/mark_ready');
+  await expect(page.locator('[data-dd-page=data]')).toBeVisible();
 });
 
 test('loads the exact preview bundle, logs in, reads a version, and logs out', async ({ page }) => {
@@ -759,25 +653,6 @@ test('stock navigation follows the visible sorted list and preserves chart choic
 });
 
 
-test('offline checks do not queue and manual confirmation remains available',async({page})=>{
- const {review}=await reviewBackend(page);review.summary.worker={state:'offline',seen_at:'2026-11-24T01:30:00Z'};
- await login(page);await page.locator('#review-entry').click();await expect(page.locator('#review-worker')).toContainText('本地执行器离线');
- await page.locator('[data-review=recheck-all]').click();await expect(page.locator('#review-message')).toContainText('本次未创建任务');expect(review.active).toBeFalsy();
- await page.locator('[data-detail-index="2"]').click();await page.locator('[data-action=retry]').click();await expect(page.locator('#review-detail-error')).toContainText('本次未创建任务');await expect(page.locator('#review-adopt-form [type=submit]')).toBeEnabled();
-});
-test('cancelled queued tasks unlock an open form without losing user input',async({page})=>{
- await page.clock.install();const {review}=await reviewBackend(page);review.active=true;
- await login(page);await page.locator('#review-entry').click();await page.locator('[data-detail-index="0"]').click();
- await page.locator('#review-adopt-form [name=note]').fill('正在核对公告第32页');await expect(page.locator('#review-adopt-form [type=submit]')).toBeDisabled();
- review.active=false;review.cancelled=true;review.summary.worker={state:'offline',seen_at:'2026-11-24T01:30:00Z'};
- await page.clock.fastForward(16000);await expect(page.locator('#review-adopt-form [type=submit]')).toBeEnabled();await expect(page.locator('#review-task-state')).toContainText('已撤销');await expect(page.locator('#review-adopt-form [name=note]')).toHaveValue('正在核对公告第32页');
-});
-test('connection read failure is unknown and does not cancel an active task',async({page})=>{
- await page.clock.install();const {review}=await reviewBackend(page);review.active=true;
- await login(page);await page.locator('#review-entry').click();review.readError=true;await page.clock.fastForward(16000);
- await expect(page.locator('#review-worker')).toContainText('执行器状态未知');expect(review.active).toBe(true);expect(review.writes).toEqual([]);
-});
-
 test('allocation has one heading, footer actions, independent dates and all numeric sorts',async({page})=>{
  const packet=fixedAllocation();
  packet.rows.forEach((row,index)=>{row.deviation=[-8,6.5,4.5,-2,0.5,-1.5][index];row.theoretical_adjustment_amount=[80000,-65000,-45000,20000,-5000,15000][index];row.actual_amount=[170000,265000,245000,180000,55000,85000][index];});
@@ -862,4 +737,160 @@ test('index trend gaps render dashes without hiding advice or inventing valuatio
  await expect(cells.nth(7)).toHaveText('仅持有');
  await page.locator('#index-value .filter-trigger').click();await page.locator('#index-value input[value="数据不足"]').check();await expect(page.locator('#index-body tr')).toHaveCount(1);
  expect(state.unexpected).toEqual([]);
+});
+
+async function detailsBackend(page) {
+  const sid='11111111-1111-1111-1111-111111111111';
+  const stock={security_id:sid,symbol:'sh600900',name:'长江电力',is_active:true,asset_type:'股票'};
+  const names=[['revenue','营业收入','CNY'],['net_profit','归母净利润','CNY'],['deducted_net_profit','扣非归母净利润','CNY'],['operating_cashflow','经营现金流','CNY'],['roe','加权净资产收益率','percent'],['asset_liability_ratio','资产负债率','percent']];
+  const doc=(id,period,title,type='quarterly_report',category='financial')=>({id,source_document_id:id,...stock,category,period,report_period:period,title,document_type:type,source:'cninfo',document_url:'https://static.cninfo.com.cn/test.pdf',content_hash:'a'.repeat(64),fetched_at:'2026-12-06T01:00:00Z',associated_data:[],normalized_facts:[],evidence_scope:{}});
+  const sources=[doc('22222222-2222-2222-2222-222222222222','2026-03-31','2026第一季度报告'),doc('33333333-3333-3333-3333-333333333333','2026-06-30','2026半年度报告','semi_annual_report'),doc('44444444-4444-4444-4444-444444444444','2025-12-31','2025年度报告','annual_report'),doc('55555555-5555-5555-5555-555555555555','2025-12-31','年度分红实施公告','dividend_announcement','dividend')];
+  const financial=[];
+  for(const [pi,period] of ['2026-03-31','2026-06-30','2025-12-31'].entries()) for(const [mi,[metric,name,unit]] of names.entries()){
+    financial.push({...stock,id:`66666666-6666-6666-6666-${String(pi*6+mi).padStart(12,'0')}`,report_period:period,report_year:Number(period.slice(0,4)),metric_code:metric,metric_name:name,value:String((pi+1)*100+mi),unit,period_type:metric==='asset_liability_ratio'?'quarter_end':period.endsWith('12-31')?'annual':'year_to_date',verification_status:mi===0&&pi===0?'candidate':'verified',version:1,is_current:true,source_document_id:sources[pi].id,source:'cninfo',source_title:sources[pi].title,document_url:sources[pi].document_url,content_hash:sources[pi].content_hash,created_at:'2026-12-01T02:00:00Z',verified_at:mi===0?null:'2026-12-01T03:00:00Z'});
+  }
+  const dividend={...stock,id:'77777777-7777-7777-7777-777777777777',report_period:'2025-12-31',fiscal_year:2025,plan_key:'verified-plan',event_stage:'implemented',cash_dividend_per_share:'0.5',cash_dividend_total:null,amount_status:'verified',total_status:'candidate',verification_status:'candidate',version:1,is_current:true,created_at:'2026-12-01T02:00:00Z',ex_date:'2026-06-10',share_basis_date:'2026-06-09',source_document_id:sources[3].id};
+  const annual={...stock,fiscal_year:2025,version:1,ready:true,status:'pending',unresolved:0,positive_plans:1};
+  const model={security_id:sid,valid:{financial:true,amount:true,payout:true,market:true},input_hashes:{financial:'fixture',amount:'fixture',payout:'fixture',market:'fixture'},calculation_version:'data-details-test',single_rows:['2026-03-31','2026-06-30'].map((period,i)=>({period,cells:Object.fromEntries(names.map(([metric])=>[metric,{value:metric==='roe'?null:100+i,reason:metric==='roe'?'待补单季值':null,current:true,source:{fact_id:financial.find(f=>f.report_period===period&&f.metric_code===metric).id,fact_version:1}}]))})),annual_rows:[{year:2025,profit_value:'301',profit_id:financial.find(f=>f.report_period==='2025-12-31'&&f.metric_code==='net_profit').id,profit_version:1,implemented_dividend_per_share:.5,approved_dividend_per_share:0,implemented_dividend_status:'已核验',approved_dividend_status:'暂无记录',last_year_dividend:null,dividend_yield:null,payout_ratio:null,dividend_yield_issue:'全年分红事项待确认',payout_issue:'现金总额缺失',quote_day:'2026-12-05'}]};
+  const overview=['financial','dividend','market'].map((category,i)=>({...stock,category,state:i===0?'failed':i===1?'paused':'normal',error:i===0?'来源请求超时':i===1?'来源授权失效':null,consecutive_failures:i===2?0:2,database_latest_date:i===2?'2026-12-05':i===1?'2025-12-31':'2026-06-30',last_success_at:'2026-12-01T01:00:00Z',last_attempt_at:'2026-12-06T01:00:00Z',adopted_source:'cninfo',next_retry_at:null}));
+  const jobs=[{job_id:'job-old',state:'failed',trigger_type:'retry',requested_at:'2026-12-06T01:00:00Z',started_at:'2026-12-06T01:00:00Z',finished_at:'2026-12-06T01:01:00Z',error:'来源请求超时',result:{source_ids:[sources[1].id],rows_received:0,rows_changed:0}}];
+  const data={stocks:[stock],financial,dividends:[dividend],sources,overview,models:[model],annual:[annual],published:null};
+  const writes=[];let conflict=false;
+  const backend=await mockBackend(page,{reviewHandler:async(route,url,request)=>{
+    const path=url.pathname.replace('/functions/v1/quarterly-review','');
+    if(request.method()==='POST'){
+      const body=JSON.parse(request.postData());writes.push({path,body});
+      if(path==='/financial/save'){
+        if(conflict)return json(route,{error:'financial_version_changed'},409);
+        const old=data.financial.find(f=>f.id===body.id);
+        let item=old;
+        if(body.mode==='edit'&&body.value!==old.value){old.is_current=false;item={...old,id:'88888888-8888-8888-8888-'+String(writes.length).padStart(12,'0'),value:body.value,version:old.version+1,is_current:true,created_at:'2026-12-07T01:00:00Z'};data.financial.push(item);}
+        Object.assign(item,{verification_status:'verified',evidence_id:body.evidence_id,evidence_title:sources.find(s=>s.id===body.evidence_id)?.title,verified_at:'2026-12-07T01:00:00Z'});
+        return json(route,{item});
+      }
+      if(path==='/dividend/save'){
+        if(conflict)return json(route,{error:'dividend_version_changed'},409);
+        const old=data.dividends.find(r=>r.id===body.id);old.is_current=false;
+        const item={...old,id:'99999999-9999-9999-9999-999999999999',cash_dividend_per_share:body.amount,cash_dividend_total:body.total,amount_status:'verified',total_status:'verified',verification_status:'verified',verified_at:'2026-12-07T01:00:00Z',version:old.version+1,is_current:true};data.dividends.push(item);annual.status='pending';annual.version++;
+        return json(route,{id:item.id});
+      }
+      if(path==='/dividend/annual'){annual.status='complete';return json(route,{});}
+      if(path==='/data/retry'){const row=overview.find(r=>r.category===body.category);row.state='running';jobs.unshift({job_id:'job-new',state:'running',trigger_type:'retry',requested_at:'2026-12-07T01:00:00Z',result:{}});return json(route,{job:{job_id:'job-new',state:'queued'}});}
+      if(path==='/data/check'){const row=overview.find(r=>r.category===body.category);row.state='ready';row.error='连接恢复，尚未重新获取数据';return json(route,{job:{job_id:'check-new'}});}
+      if(path==='/data/recalculate')return json(route,{job:{job_id:'calculation'}});
+      return json(route,{});
+    }
+    if(path==='/data/bundle')return json(route,data);
+    if(path.startsWith('/financial/detail/')){const item=data.financial.find(r=>r.id===path.split('/').pop());return json(route,{item,history:data.financial.filter(r=>r.metric_code===item.metric_code&&r.report_period===item.report_period).sort((a,b)=>b.version-a.version),sources:sources.filter(s=>s.period===item.report_period)});}
+    if(path==='/data/source')return json(route,{jobs});
+    if(path==='/data/market')return json(route,{items:[{...stock,current:true,calculated_at:'2026-12-06T01:00:00Z',m:{trade_date:'2026-12-05',raw_close:20,open:19.8,high:20.2,low:19.5,close:20,source:'eastmoney',raw_close_source:'tencent',volume:123456,volume_unit:null,signal:{ma20:19,calculation_version:'trend-v2.4.0'}}}],total:1,page:0,page_size:50});
+    if(path==='/summary')return json(route,{revision:0,pending_facts:0,pending_publish:0});
+    return json(route,{items:[]});
+  }});
+  return {data,writes,backend,setConflict:value=>conflict=value,finishSource:()=>{overview[0].state='normal';overview[0].error=null;overview[0].consecutive_failures=0;jobs[0].state='succeeded';jobs[0].finished_at='2026-12-07T01:01:00Z';}};
+}
+async function openDetails(page){await login(page);await page.locator('[data-dd-page=data]').click();await expect(page.locator('#dd-table tbody tr')).not.toHaveCount(0);}
+
+test('data details has the approved four tabs and dynamic filters with real current records',async({page})=>{
+  const state=await detailsBackend(page);await openDetails(page);
+  await expect(page.locator('#review-entry')).toHaveCount(0);
+  await expect(page.locator('[data-dd-tab]')).toHaveText(['财报数据','分红数据','行情数据','来源与更新']);
+  await page.locator('[data-dd-view=metric]').click();
+  await page.locator('[data-dd-filter=metric]').selectOption('revenue');
+  await expect(page.locator('#dd-table tbody tr')).toHaveCount(3);
+  await page.locator('[data-dd-view=year]').click();
+  await expect(page.locator('[data-dd-filter=metric]')).toHaveCount(0);
+  await expect(page.locator('#dd-table tbody tr')).toHaveCount(1);
+  await expect(page.locator('#dd-table')).toContainText('归母净利润');
+  await page.locator('[data-dd-view=quarter]').click();
+  await expect(page.locator('#dd-table')).toContainText('待补单季值');
+  expect(state.writes.filter(w=>w.path.includes('save'))).toEqual([]);
+});
+test('financial edits preserve precision, conflict input, evidence and opened navigation order',async({page})=>{
+  const state=await detailsBackend(page);await openDetails(page);
+  await page.locator('[data-dd-view=metric]').click();await page.locator('[data-dd-filter=metric]').selectOption('revenue');
+  await page.locator('[data-dd-open^="financial:"]').first().click();
+  await page.locator('[data-dd-form=edit]').click();await page.locator('[name=value]').fill('123.12345678901234');
+  await expect(page.locator('[data-dd-next]')).toBeDisabled();
+  await page.locator('[name=evidence_id]').selectOption(state.data.sources[1].id);
+  state.setConflict(true);await page.locator('#dd-save-form [type=submit]').click();
+  await expect(page.locator('#dd-form-error')).toContainText('输入已保留');
+  await expect(page.locator('[name=value]')).toHaveValue('123.12345678901234');
+  const request=state.writes.find(w=>w.path==='/financial/save');
+  expect(request.body.note).toBeUndefined();expect(request.body.reviewed).toBeUndefined();
+  state.setConflict(false);await page.locator('#dd-save-form [type=submit]').click();
+  await expect(page.locator('#financial-detail')).toContainText('123.12345678901234');
+  await expect(page.locator('#financial-detail')).toContainText('历史');
+  await expect(page.locator('[data-dd-filter=metric]')).toHaveValue('revenue');
+  expect(state.writes.filter(w=>w.path==='/financial/save')[1].body.request_id).toBe(request.body.request_id);
+  await page.locator('[data-dd-next]').click();await expect(page.locator('#financial-detail')).toContainText('2026-03-31');
+});
+test('dividend edit confirms both amounts and keeps annual scope independent with zero disabled',async({page})=>{
+  const state=await detailsBackend(page);await openDetails(page);await page.locator('[data-dd-tab=dividend]').click();
+  await page.locator('[data-dd-open^="dividend:"]').first().click();
+  await expect(page.locator('[data-dd-form=confirm]')).toBeDisabled();
+  await page.locator('[data-dd-form=edit]').click();await page.locator('[name=total]').fill('123456789.123456');
+  await page.locator('[name=evidence_id]').selectOption(state.data.sources[3].id);
+  await page.locator('#dd-save-form [type=submit]').click();
+  await expect(page.locator('#financial-detail .fm-value .fm-status')).toHaveText(['已核实','已核实']);
+  const body=state.writes.find(w=>w.path==='/dividend/save').body;
+  expect(body.amount).toBe('0.5');expect(body.total).toBe('123456789.123456');
+  await page.locator('[data-dd-close]').click();await page.locator('[data-dd-view=years]').click();
+  await page.locator('[data-dd-open^="annual:"]').click();await page.locator('[data-dd-form=annual]').click();
+  await page.locator('[name=evidence_id]').selectOption(state.data.sources[2].id);
+  await expect(page.locator('[name=conclusion] option[value=zero]')).toHaveJSProperty('disabled',true);
+  expect(state.data.annual[0].status).toBe('pending');
+});
+test('market defaults and reset use Beijing previous seven dates and preserve independent sources',async({page})=>{
+  await page.clock.install({time:new Date('2026-12-07T03:00:00Z')});await detailsBackend(page);await openDetails(page);
+  await page.locator('[data-dd-tab=market]').click();await expect(page.locator('[data-dd-filter=start]')).toHaveValue('2026-11-30');await expect(page.locator('[data-dd-filter=end]')).toHaveValue('2026-12-06');
+  await page.locator('[data-dd-filter=start]').fill('2026-01-01');await page.locator('[data-dd-reset]').click();await expect(page.locator('[data-dd-filter=start]')).toHaveValue('2026-11-30');
+  await page.locator('[data-dd-market]').click();await expect(page.locator('#financial-detail')).toContainText('腾讯行情');await expect(page.locator('#financial-detail')).toContainText('东方财富');await expect(page.locator('#financial-detail')).toContainText('未确认');
+  await expect(page.locator('[data-dd-form]')).toHaveCount(0);
+});
+test('source modal preserves history on return and attention through real retry states',async({page})=>{
+  await page.clock.install();const state=await detailsBackend(page);await openDetails(page);await page.locator('[data-dd-tab=sources]').click();await page.locator('[data-dd-filter=status]').selectOption('attention');
+  await page.locator('[data-dd-source-object$=financial]').click();await page.locator('[data-dd-history=job-old] summary').click();
+  await page.locator('#sources-detail [data-dd-source]').click();await page.locator('[data-dd-source-back]').click();await expect(page.locator('[data-dd-history=job-old]')).toHaveAttribute('open','');
+  await page.locator('#sources-detail [data-dd-retry]').click();await expect(page.locator('#sources-detail')).toContainText('正在更新');await expect(page.locator('#dd-table tbody tr')).toHaveCount(2);
+  state.finishSource();await page.clock.fastForward(11000);await expect(page.locator('#sources-detail')).toContainText('正常');await expect(page.locator('#dd-table tbody tr')).toHaveCount(1);
+});
+test('connection check opens manual retry without changing successful ingestion dates',async({page})=>{
+  const state=await detailsBackend(page);await openDetails(page);await page.locator('[data-dd-tab=sources]').click();await page.locator('[data-dd-source-object$=dividend]').click();
+  const before=state.data.overview[1].last_success_at;await page.locator('[data-dd-check]').click();
+  await expect(page.locator('#sources-detail')).toContainText('待手动重试');await expect(page.locator('#sources-detail [data-dd-retry]')).toBeVisible();expect(state.data.overview[1].last_success_at).toBe(before);
+  expect(state.writes.filter(w=>w.path==='/data/retry')).toHaveLength(0);
+});
+test('four data tabs and fixed detail controls stay usable at desktop and narrow widths',async({page},testInfo)=>{
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));await detailsBackend(page);await openDetails(page);
+  for(const width of [1440,758,390]){
+    await page.setViewportSize({width,height:900});
+    for(const tab of ['financial','dividend','market','sources']){await page.locator(`[data-dd-tab=${tab}]`).click();await expect(page.locator('#dd-toolbar')).toBeVisible();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);if(process.env.DATA_DETAIL_SCREENSHOTS)await page.screenshot({path:`/tmp/data-detail-${tab}-${width}.png`});}
+    await page.locator('[data-dd-source-object$=financial]').click();await expect(page.locator('#sources-detail [data-dd-source-close]').first()).toBeInViewport();if(process.env.DATA_DETAIL_SCREENSHOTS)await page.screenshot({path:`/tmp/data-detail-modal-${width}.png`});await page.locator('#sources-detail [data-dd-source-close]').first().click();
+  }
+  expect(errors).toEqual([]);
+});
+
+test('a saved financial fact is not reported as unsaved when the following page refresh fails',async({page})=>{
+ const state=await detailsBackend(page);await openDetails(page);
+ await page.locator('[data-dd-open^="financial:"]').first().click();
+ await page.locator('[data-dd-form=edit]').click();await page.locator('[name=value]').fill('123');
+ await page.locator('[name=evidence_id]').selectOption('33333333-3333-3333-3333-333333333333');
+ await page.route('**/functions/v1/quarterly-review/data/bundle',route=>json(route,{error:'unavailable'},500));
+ await page.locator('#dd-save-form [type=submit]').click();
+ await expect(page.locator('#financial-detail')).toContainText('核实结果已保存');
+ await expect(page.locator('#dd-message')).toContainText('当前仍是保存前数据');
+ expect(state.writes.filter(w=>w.path==='/financial/save')).toHaveLength(1);
+});
+
+test('changed inputs cannot claim an old cached publication as their adopted version',async({page})=>{
+ const state=await detailsBackend(page);
+ state.data.published={dashboard_version_id:'published-old-fixture',payload:{assets:[{security_id:state.data.stocks[0].security_id,data_detail_hashes:{financial:'fixture'}}]}};
+ await openDetails(page);await page.locator('[data-dd-open^="financial:"]').first().click();
+ await expect(page.locator('#financial-detail')).toContainText('published-old-fixture');
+ await page.locator('[data-dd-close]').click();state.data.models[0].valid.financial=false;
+ await page.locator('[data-dd-refresh]').click();await expect(page.locator('#dd-message')).toBeHidden();
+ await page.locator('[data-dd-open^="financial:"]').first().click();
+ await expect(page.locator('#financial-detail')).toContainText('未关联发布记录');
+ await expect(page.locator('#financial-detail')).not.toContainText('published-old-fixture');
 });

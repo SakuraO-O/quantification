@@ -80,6 +80,7 @@ class PublishedDividendCompletenessTest(unittest.TestCase):
         self.assertIsNone(self.publish_dividend()["dividend_yield"])
 
     def test_explicit_complete_zero_year_does_not_require_a_profit_metric(self):
+        self.tables["dividend_year_reviews"][0].update(zero_confirmed=True, evidence_scope={"full_year":True,"cash_dividend_conclusion":"zero"})
         result = self.publish_dividend()
         self.assertEqual(result["last_year_dividend"], 0)
         self.assertEqual(result["dividend_yield"], 0)

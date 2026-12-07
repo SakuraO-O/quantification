@@ -280,7 +280,7 @@ class MarketSynchronizer:
         # market_calendars can later provide exact dates without changing the API.
         return latest - timedelta(days=4) if latest else None
 
-    def sync_asset(self, asset: dict, *, now: datetime | None = None, force: bool = False, run_id: str | None = None) -> SyncResult:
+    def sync_asset(self, asset: dict, *, now: datetime | None = None, force: bool = False, run_id: str | None = None, retry: bool = False) -> SyncResult:
         now = now or datetime.now(MARKET_TIMEZONE)
         key = self.dataset_key(asset)
         def calendar(market, day):
@@ -301,10 +301,10 @@ class MarketSynchronizer:
                 and _as_date(signal_state["trade_date"]) >= _as_date(latest_date)
             )
 
-        if watermark and watermark.get("status") == "backoff" and watermark.get("next_retry_at") and pd.Timestamp(watermark["next_retry_at"]) > pd.Timestamp(now):
+        if not retry and watermark and watermark.get("status") == "backoff" and watermark.get("next_retry_at") and pd.Timestamp(watermark["next_retry_at"]) > pd.Timestamp(now):
             return SyncResult(asset["symbol"], key, "skipped", message="退避中")
         if (
-            not force
+            not force and not retry
             and watermark
             and watermark.get("database_latest_date") == expected_date.isoformat()
             and watermark.get("status") == "normal"
@@ -436,6 +436,34 @@ class MarketSynchronizer:
                 )
                 return SyncResult(asset["symbol"], key, "skipped", len(incoming), message="来源数据无变化")
             if market_rows:
+                if isinstance(self.store, SupabaseStore):
+                    source_id = self.store.save_ingestion_source_record({
+                        "dataset_key": key, "data_type": "market_daily", "source": actual_source,
+                        "provider": actual_source, "source_date": source_latest_date,
+                        "source_record_id": f"{asset['symbol']}:{source_latest_date}:qfq",
+                        "content_hash": incoming_hash,
+                        "request_params": {"symbol": asset["symbol"], "adjustment": adjustment_method,
+                                           "start": str(incoming.iloc[0]["date"].date()), "end": source_latest_date},
+                        "metadata": {"title": "前复权行情快照", "volume_unit": incoming.attrs.get("volume_unit")},
+                    })
+                    raw_ids = {}
+                    fetched_raw_dates = set() if raw_prices is None else {day.date().isoformat() for day, value in raw_by_date.items() if pd.notna(value)}
+                    for provider in {row.get("raw_close_source") for row in market_rows if row["trade_date"] in fetched_raw_dates and row.get("raw_close_source")}:
+                        raw_values = [{"trade_date": row["trade_date"], "raw_close": row.get("raw_close")}
+                                      for row in market_rows if row["trade_date"] in fetched_raw_dates and row.get("raw_close_source") == provider]
+                        raw_ids[provider] = self.store.save_ingestion_source_record({
+                            "dataset_key": key, "data_type": "market_raw_close", "source": provider,
+                            "provider": provider, "source_date": source_latest_date,
+                            "source_record_id": f"{asset['symbol']}:{source_latest_date}:raw:{provider}",
+                            "content_hash": payload_hash(raw_values),
+                            "request_params": {"symbol": asset["symbol"], "adjustment": "raw"},
+                            "metadata": {"title": "实际收盘价快照", "values": raw_values},
+                        })
+                    for row in market_rows:
+                        row["ingestion_source_record_id"] = source_id
+                        row["raw_close_source_record_id"] = (raw_ids.get(row.get("raw_close_source")) if row["trade_date"] in fetched_raw_dates
+                                                             else existing_by_date.get(row["trade_date"], {}).get("raw_close_source_record_id"))
+                        row["volume_unit"] = incoming.attrs.get("volume_unit")
                 self.store.save_market_rows(market_rows)
 
             stored = pd.DataFrame(existing_records)
@@ -505,7 +533,11 @@ class MarketSynchronizer:
         results = []
         for asset in assets:
             try:
-                result = self.sync_asset(asset, now=now, force=force, run_id=run_id)
+                if isinstance(self.store, SupabaseStore) and asset.get("asset_type") == "股票" and not force:
+                    from .data_details import scheduled_source
+                    result = scheduled_source(self.store, asset, "market", trigger_type)
+                else:
+                    result = self.sync_asset(asset, now=now, force=force, run_id=run_id)
             except Exception as exc:
                 # Calendar/store failures before the source request must not
                 # prevent unrelated assets from being processed.

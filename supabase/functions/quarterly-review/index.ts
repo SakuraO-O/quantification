@@ -1,4 +1,6 @@
+import {dataBundle, sourceDetail, sourceAction, marketRecords, requestCalculation} from './data.ts';
 import { authorizedClients, corsHeaders } from '../_shared/supabase.ts';
+import {financialRecords, financialFilters, financialDetail, FinancialQueryError} from './financial.ts';
 import { safeJob, safeSummary } from '../_shared/review.ts';
 
 function json(req: Request, body: unknown, status = 200) {
@@ -71,6 +73,15 @@ Deno.serve(async request => {
   const path = url.pathname.replace(/^.*quarterly-review/,'') || '/summary';
   try {
     if (request.method === 'GET') {
+      if (path === '/data/bundle') return json(request, await dataBundle(admin));
+      if (path === '/data/market') return json(request, await marketRecords(admin, url));
+      if (path === '/data/source') return json(request, await sourceDetail(admin, url.searchParams.get('security_id') || '', url.searchParams.get('category') || ''));
+      if (path === '/financial/records') return json(request, await financialRecords(admin, url));
+      if (path === '/financial/filters') return json(request, await financialFilters(admin));
+      if (path.startsWith('/financial/detail/')) {
+        const detail = await financialDetail(admin, path.slice('/financial/detail/'.length));
+        return detail ? json(request, detail) : json(request, {error: 'financial_record_missing'}, 404);
+      }
       if (path === '/summary') {
         const reaped = await admin.rpc('review_reap'); if (reaped.error) throw new Error('review_status_failed');
         const result = await admin.rpc('review_overview'); if (result.error) throw new Error('review_status_failed');
@@ -143,9 +154,36 @@ Deno.serve(async request => {
       if (!security.data) return json(request,{error:'asset_not_found'},404);
       const bytes = await evidenceBytes(body.url);
       const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new Uint8Array(bytes).buffer))).map(b=>b.toString(16).padStart(2,'0')).join('');
-      const saved = await admin.from('source_documents').upsert({security_id:body.security_id,source:'official-review',source_record_id:`review:${body.security_id}:${hash}`,title:String(body.title||'正式公告核实依据').slice(0,200),document_type:body.document_type,report_period:body.report_period,announcement_date:body.announcement_date,document_url:body.url,content_hash:hash,fetched_at:new Date().toISOString()}, {onConflict:'source,source_record_id,content_hash'}).select('source_document_id').single();
+      const saved = await admin.from('source_documents').upsert({security_id:body.security_id,source:'official-review',source_record_id:`review:${body.security_id}:${hash}`,title:String(body.title||'正式公告核实依据').slice(0,200),document_type:body.document_type,report_period:body.report_period,announcement_date:body.announcement_date,document_url:body.url,content_hash:hash,fetched_at:new Date().toISOString()}, {onConflict:'source,source_record_id,content_hash'}).select('source_document_id,title,document_type,report_period,document_url,content_hash,announcement_date,fetched_at').single();
       if (saved.error) throw new Error('review_evidence_save_failed');
       return json(request,saved.data);
+    }
+
+    if (path === '/data/retry' || path === '/data/check') return json(request, await sourceAction(admin, body, path === '/data/check'));
+    if (path === '/data/recalculate') {
+      if (!uuid.test(body.security_id || '')) return json(request,{error:'invalid_security_id'},400);
+      return json(request,await requestCalculation(admin,body.security_id));
+    }
+    if (path === '/dividend/save' || path === '/dividend/annual' || path === '/annual') {
+      const saved = await admin.rpc(path.endsWith('/annual') ? 'dividend_annual_save' : 'dividend_save', {p_payload:path==='/annual'?{...body,year:body.fiscal_year}:body,p_actor:user.id});
+      if (saved.error) return json(request,{error:saved.error.message},409);
+      let security = body.security_id;
+      if (!security) {
+        const record = await admin.from('dividend_events').select('security_id').eq('dividend_event_id',saved.data.id).maybeSingle();
+        security = record.data?.security_id;
+      }
+      let calculation = null;
+      if (security) {
+        try {calculation = await requestCalculation(admin,security);} catch (_) {calculation = {error:'data_calculation_enqueue_failed'};}
+      }
+      return json(request,{...saved.data,calculation});
+    }
+    if (path === '/financial/save') {
+      const result = await admin.rpc('financial_save', {p_payload: body, p_actor: user.id});
+      if (result.error) return json(request, {error: result.error.message}, 409);
+      let calculation = null;
+      try {calculation = await requestCalculation(admin, result.data.item.security_id);} catch (_) {calculation = {error:'data_calculation_enqueue_failed'};}
+      return json(request, {...result.data,calculation});
     }
     if (path==='/enqueue-all') {
       const result=await admin.rpc('review_enqueue_all',{p_actor:user.id});
@@ -170,7 +208,8 @@ Deno.serve(async request => {
     }
     return json(request,{result:result.data});
   } catch (exc) {
+    if (exc instanceof FinancialQueryError) return json(request, {error: exc.message}, 400);
     const message = exc instanceof Error ? exc.message : 'review_request_failed';
-    return json(request,{error:message.startsWith('review_') ? message : 'review_request_failed'},500);
+    return json(request,{error:(message.startsWith('review_') || message.startsWith('financial_') || message.startsWith('data_') || message.startsWith('dividend_')) ? message : 'review_request_failed'},500);
   }
 });

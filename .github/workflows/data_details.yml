@@ -1,0 +1,55 @@
+name: Data Details Tasks
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: Persisted single-object job ID
+        required: false
+        type: string
+  schedule:
+    - cron: '*/5 * * * *'
+permissions:
+  contents: read
+concurrency:
+  group: data-details-${{ inputs.job_id || 'drain' }}
+  cancel-in-progress: false
+jobs:
+  execute:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+      DATA_JOB_ID: ${{ inputs.job_id }}
+      TZ: Asia/Shanghai
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check for due work
+        id: queue
+        run: |
+          python - <<'PYTHON'
+          import json, os, urllib.request
+          secret = os.environ["SUPABASE_SECRET_KEY"]
+          headers = {"apikey": secret, "Content-Type": "application/json"}
+          if not secret.startswith("sb_secret_"):
+              headers["Authorization"] = "Bearer " + secret
+          request = urllib.request.Request(os.environ["SUPABASE_URL"].rstrip("/") + "/rest/v1/rpc/data_has_due",
+              data=b"{}", headers=headers)
+          with urllib.request.urlopen(request, timeout=30) as response:
+              due = bool(json.load(response))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write("due=" + str(due).lower() + "\n")
+          PYTHON
+      - uses: actions/setup-python@v5
+        if: steps.queue.outputs.due == 'true'
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r codex/requirements.txt
+        if: steps.queue.outputs.due == 'true'
+      - name: Execute persisted tasks
+        if: steps.queue.outputs.due == 'true'
+        run: |
+          args=(data-drain)
+          if [ -n "$DATA_JOB_ID" ]; then args+=(--data-job "$DATA_JOB_ID"); fi
+          python -u -B -m codex.trend_observer.cli "${args[@]}"

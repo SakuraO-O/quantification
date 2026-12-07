@@ -121,22 +121,21 @@ try {
   await expect(page.locator('#dashboard-chart-tooltip')).toBeVisible();
   await page.locator('[data-close="detail-modal"]').click();
   assert(overview.review && Number.isInteger(overview.review.pending_facts), 'Live review summary missing');
-  await page.locator('#review-entry').click();
-  await expect(page.locator('#review-workbench')).toBeVisible();
-  await expect(page.locator('#review-count-pending')).toHaveText(String(overview.review.pending_facts));
-  await expect(page.locator('#review-count-annual')).toHaveText(String(overview.review.pending_years));
-  if (overview.review.pending_facts > 0) {
-    await expect(page.locator('#review-list th').filter({hasText:/^报告期$/})).toBeVisible();
-    await page.locator('[data-detail-index="0"]').click();
-    await expect(page.locator('#review-detail #review-detail-title')).toBeVisible();
-    await expect(page.locator('#review-detail')).toContainText('事实 v');
-    await page.locator('#review-detail [data-action="close"]').first().click();
-  } else {
-    await expect(page.locator('#review-list')).toContainText('当前筛选下没有记录');
+  const bundleResponse = page.waitForResponse(r => r.request().method() === 'GET' && new URL(r.url()).pathname.endsWith('/quarterly-review/data/bundle'));
+  await page.locator('[data-dd-page="data"]').click();
+  assert.equal((await bundleResponse).status(),200,'Data maintenance bundle failed');
+  await expect(page.locator('#financial-prototype')).toBeVisible();
+  for (const tab of ['financial','dividend','market','sources']) {
+    await page.locator(`[data-dd-tab="${tab}"]`).click();
+    await expect(page.locator('#dd-table th').first()).toBeVisible();
   }
-  await page.locator('[data-review-tab="annual"]').click();
-  await expect(page.locator('#review-list th').filter({hasText:/^报告年度$/})).toBeVisible();
-  await page.locator('[data-review="close-work"]').click();
+  const source = page.locator('[data-dd-source-object]').first();
+  if (await source.count()) {
+    await source.click();await expect(page.locator('#sources-detail')).toBeVisible();
+    await expect(page.locator('#sources-detail')).toContainText('当前数据');
+    await page.locator('#sources-detail [data-dd-source-close]').first().click();
+  }
+  await page.locator('[data-dd-page="dashboard"]').click();
   assert.deepEqual(errors, []);
   const result = await page.evaluate(() => ({
     version:window.__trendDashboardRuntime.version,

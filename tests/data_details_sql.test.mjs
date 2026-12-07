@@ -1,0 +1,147 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync,readdirSync} from 'node:fs';
+import {PGlite} from '@electric-sql/pglite';
+const sid='11111111-1111-1111-1111-111111111111';
+async function rpc(db,name,args=[]){return (await db.query(`select ${name}(${args.map((_,i)=>'$'+(i+1)).join(',')}) as result`,args.map(v=>typeof v==='object'&&v!==null?JSON.stringify(v):v))).rows[0].result;}
+async function setup(t,before=null){
+ const db=new PGlite();t.after(()=>db.close());
+ await db.exec('create role anon;create role authenticated;create role service_role bypassrls;create schema auth;create table auth.users(id uuid primary key);');
+ for(const f of readdirSync('supabase/migrations').sort().filter(f=>!before||f<before))await db.exec(readFileSync('supabase/migrations/'+f,'utf8').replace('create extension if not exists pgcrypto;',''));
+ await db.query("insert into securities(security_id,symbol,market,name,asset_type,currency) values($1,'sh600900','CN','长江电力','股票','CNY')",[sid]);
+ return db;
+}
+async function doc(db,period='2024-12-31',type='annual_report',scope={}){
+ return (await db.query(`insert into source_documents(security_id,source,source_record_id,title,document_type,report_period,document_url,content_hash,evidence_scope)
+ values($1,'cninfo',gen_random_uuid()::text,'真实报告测试',$2,$3,'https://static.cninfo.com.cn/test.pdf',$4,$5) returning source_document_id`,[sid,type,period,'a'.repeat(64),JSON.stringify(scope)])).rows[0].source_document_id;
+}
+async function event(db,document,total='100000000',stage='implemented'){
+ return (await db.query(`insert into dividend_events(security_id,fiscal_year,report_period,plan_key,announcement_id,event_stage,
+ cash_dividend_per_share,cash_dividend_total,source_document_id,ex_date,share_basis_date,approval_basis,approval_date,bonus_shares_per_share,transfer_shares_per_share,is_current)
+ values($1,2024,'2024-12-31','plan-2024',gen_random_uuid()::text,$2,0.5,$3,$4,'2025-06-01','2025-05-31','shareholder_resolution','2025-05-01',0,0,true) returning dividend_event_id`,[sid,stage,total,document])).rows[0].dividend_event_id;
+}
+test('joint dividend editing preserves share metadata, independent annual state and atomic precision',async t=>{
+ const db=await setup(t),document=await doc(db,'2024-12-31','dividend_announcement'),id=await event(db,document,null);
+ const p={request_id:'22222222-2222-2222-2222-222222222222',id,version:1,mode:'confirm',evidence_id:document};
+ await assert.rejects(rpc(db,'dividend_save',[p,'owner']),/invalid_value/);
+ const saved=await rpc(db,'dividend_save',[{...p,mode:'edit',amount:'0.5',total:'123456789.123456'},'owner']);
+ const row=(await db.query('select * from data_dividend_records where id=$1',[saved.id])).rows[0];
+ assert.equal(row.amount_status,'verified');assert.equal(row.total_status,'verified');
+ assert.equal(row.cash_dividend_total,'123456789.123456');assert.equal(new Date(row.share_basis_date).toISOString().slice(0,10),'2025-05-31');
+ assert.equal((await db.query('select status from dividend_year_reviews where security_id=$1',[sid])).rows[0].status,'pending');
+ assert.equal((await rpc(db,'dividend_save',[{...p,mode:'edit',amount:'0.5',total:'123456789.123456'},'owner'])).replayed,true);
+ await assert.rejects(rpc(db,'dividend_save',[{...p,request_id:'33333333-3333-3333-3333-333333333333',mode:'edit',amount:'0.6',total:'1'},'owner']),/version_changed/);
+ assert.equal((await db.query('select count(*)::int n from dividend_events')).rows[0].n,2);
+});
+test('a missing-total snapshot cannot support joint verification and failed audit rolls back both fields',async t=>{
+ const db=await setup(t),document=await doc(db,'2024-12-31','structured_dividend_event'),id=await event(db,document,null);
+ const payload={request_id:'22222222-2222-2222-2222-222222222222',id,version:1,mode:'edit',amount:'0.5',total:'100',evidence_id:document};
+ await assert.rejects(rpc(db,'dividend_save',[payload,'owner']),/evidence_incomplete/);
+ const formal=await doc(db,'2024-12-31','dividend_announcement');
+ await db.exec(`create function reject_dividend_audit() returns trigger language plpgsql as $$ begin
+ if new.event_type='dividend_save' then raise exception 'audit_down';end if;return new;end $$;
+ create trigger reject_dividend_audit before insert on review_events for each row execute function reject_dividend_audit();`);
+ await assert.rejects(rpc(db,'dividend_save',[{...payload,evidence_id:formal},'owner']),/audit_down/);
+ const original=(await db.query('select is_current,verification_status,cash_dividend_total from dividend_events where dividend_event_id=$1',[id])).rows[0];
+ assert.equal(original.is_current,true);assert.equal(original.cash_dividend_total,null);assert.equal(original.verification_status,'candidate');
+});
+test('annual zero requires saved explicit full-year coverage and remains separate from single plans',async t=>{
+ const db=await setup(t),document=await doc(db);
+ const payload={security_id:sid,year:2024,version:0,evidence_id:document,scope_checked:true,conclusion:'zero'};
+ await assert.rejects(rpc(db,'dividend_annual_save',[payload,'owner']),/zero_evidence/);
+ await db.query("update source_documents set evidence_scope=$1 where source_document_id=$2",[JSON.stringify({full_year:true,cash_dividend_conclusion:'zero'}),document]);
+ await rpc(db,'dividend_annual_save',[payload,'owner']);
+ const year=(await db.query('select * from dividend_year_reviews where security_id=$1',[sid])).rows[0];assert.equal(year.status,'complete');assert.equal(year.zero_confirmed,true);
+});
+test('source jobs deduplicate objects, reject late writes and preserve previous successful data on retry',async t=>{
+ const db=await setup(t);
+ const first=await rpc(db,'data_enqueue',[sid,'financial','fetch','retry']);
+ assert.equal((await rpc(db,'data_enqueue',[sid,'financial','fetch','retry'])).job_id,first.job_id);
+ assert.equal(await rpc(db,'data_dispatch_claim',[first.job_id]),true);assert.equal(await rpc(db,'data_dispatch_claim',[first.job_id]),false);
+ const claimed=await rpc(db,'data_claim',[first.job_id]);assert(claimed.lease_token);
+ const insert=()=>db.query("insert into financial_facts(security_id,report_period,metric_code,value,unit,period_type) values($1,'2024-12-31','net_profit',100,'CNY','annual')",[sid]);
+ await assert.rejects(insert(),/object_busy/);
+ await db.query("select set_config('request.headers',$1,false)",[JSON.stringify({'x-data-job':claimed.job_id,'x-data-lease':claimed.lease_token})]);await insert();
+ await db.exec("update data_jobs set lease_until=now()-interval '1 second'");
+ await assert.rejects(db.query('update financial_facts set value=110'),/stale_worker/);
+ await db.query("select set_config('request.headers','{}',false)");
+ await rpc(db,'data_reap');
+ assert.equal((await rpc(db,'data_finish',[claimed.job_id,claimed.lease_token,{status:'succeeded'}])).stale,true);
+ assert.equal((await db.query('select value::text from financial_facts')).rows[0].value,'100');
+ assert.equal((await db.query('select consecutive_failures from data_source_objects')).rows[0].consecutive_failures,1);
+});
+test('automatic backoff is a persisted due job, and a connection check only unlocks manual retry',async t=>{
+ const db=await setup(t);
+ const first=await rpc(db,'data_enqueue',[sid,'dividend','fetch','retry']);const claimed=await rpc(db,'data_claim',[first.job_id]);
+ await rpc(db,'data_finish',[claimed.job_id,claimed.lease_token,{status:'failed',error:'timeout'}]);
+ const overview=(await db.query('select * from data_source_overview where security_id=$1 and category=$2',[sid,'dividend'])).rows[0];assert.equal(overview.state,'backoff');assert(overview.next_retry_at);
+ const promoted=await rpc(db,'data_enqueue',[sid,'dividend','fetch','retry']);const next=await rpc(db,'data_claim',[promoted.job_id]);
+ await rpc(db,'data_finish',[next.job_id,next.lease_token,{status:'failed',error:'401 auth',account_error:true}]);
+ const before=(await db.query('select * from data_source_objects')).rows[0];assert.equal(before.state,'paused');
+ await assert.rejects(rpc(db,'data_enqueue',[sid,'dividend','fetch','retry']),/account_paused/);
+ const check=await rpc(db,'data_enqueue',[sid,'dividend','check','retry']);const checkClaim=await rpc(db,'data_claim',[check.job_id]);
+ await rpc(db,'data_finish',[check.job_id,checkClaim.lease_token,{status:'succeeded'}]);
+ const after=(await db.query('select * from data_source_objects')).rows[0];assert.equal(after.state,'ready');assert.deepEqual(after.last_success_at,before.last_success_at);assert.deepEqual(after.last_attempt_at,before.last_attempt_at);
+});
+test('read-model compare-and-set and separate dependencies retain amounts after a profit correction',async t=>{
+ const db=await setup(t);
+ await db.query("insert into financial_facts(security_id,report_period,metric_code,value,unit,period_type) values($1,'2024-12-31','net_profit',100,'CNY','annual')",[sid]);
+ const hash=await rpc(db,'data_input_hash',[sid]);
+ assert.equal(await rpc(db,'data_store_result',[sid,hash,{single_rows:[],annual_rows:[],market:[]},'test']),true);
+ const before=await rpc(db,'data_hashes',[sid]);
+ await db.exec('update financial_facts set value=110');
+ assert.equal(await rpc(db,'data_store_result',[sid,hash,{},'test']),false);
+ const after=await rpc(db,'data_hashes',[sid]);assert.equal(after.amount,before.amount);assert.notEqual(after.payout,before.payout);assert.notEqual(after.financial,before.financial);
+ await db.exec('set role authenticated');await assert.rejects(rpc(db,'data_claim',[]),/permission denied/);await assert.rejects(rpc(db,'data_market_records',[]),/permission denied/);
+});
+
+test('point basis migration preserves identity, history and current explicit precedence with stored rows',async t=>{
+ const file='20261207040000_financial_basis_completion.sql';const db=await setup(t,file);
+ const d=await doc(db,'2024-12-31');
+ const insert=async(period,version,value)=> (await db.query(`insert into financial_facts(security_id,report_period,metric_code,value,unit,period_type,source_document_id,version,is_current,verification_status)
+ values($1,'2024-12-31','asset_liability_ratio',$2,'percent',$3,$4,$5,true,'verified') returning financial_fact_id,created_at`,[sid,value,period,d,version])).rows[0];
+ const old=await insert('annual',1,30),point=await insert('quarter_end',2,35);
+ await db.exec(readFileSync('supabase/migrations/'+file,'utf8'));
+ const rows=(await db.query('select financial_fact_id,period_type,value::text,is_current,created_at from financial_facts order by version')).rows;
+ assert.equal(rows[0].financial_fact_id,old.financial_fact_id);assert.equal(rows[0].value,'30');assert.equal(rows[0].is_current,false);
+ assert.equal(rows[0].period_type,'quarter_end');assert.deepEqual(rows[0].created_at,old.created_at);
+ assert.equal(rows[1].financial_fact_id,point.financial_fact_id);assert.equal(rows[1].is_current,true);
+});
+test('legacy annual zero without evidence is invalidated but explicit stored full-year proof survives',async t=>{
+ const file='20261207050000_annual_evidence_compatibility.sql';const db=await setup(t,file);
+ const plain=await doc(db,'2024-12-31'),proof=await doc(db,'2023-12-31','annual_report',{full_year:true,cash_dividend_conclusion:'zero'});
+ await db.query("insert into dividend_year_reviews(security_id,fiscal_year,status,source_document_id) values($1,2024,'complete',$2),($1,2023,'complete',$3)",[sid,plain,proof]);
+ await db.exec(readFileSync('supabase/migrations/'+file,'utf8'));
+ const rows=(await db.query('select * from dividend_year_reviews order by fiscal_year desc')).rows;
+ assert.equal(rows[0].status,'pending');assert.equal(rows[0].version,2);assert.equal(rows[1].status,'complete');assert.equal(rows[1].zero_confirmed,true);
+ assert.equal(rows[1].evidence_scope.cash_dividend_conclusion,'zero');
+ assert.equal((await db.query("select count(*)::int n from review_events where event_type='annual_evidence_invalidated'")).rows[0].n,1);
+});
+test('market queries keep complete price-signal pairs across pages and source/date filters',async t=>{
+ const db=await setup(t);const market=Array.from({length:61},(_,i)=>({trade_date:new Date(Date.UTC(2026,9,1+i)).toISOString().slice(0,10),raw_close:10+i,close:9+i,source:i%2?'tencent':'eastmoney',signal:{close:9+i,ma20:8+i}}));
+ const hash=await rpc(db,'data_input_hash',[sid]);await rpc(db,'data_store_result',[sid,hash,{market},'test']);
+ const first=await rpc(db,'data_market_records',[sid,'2026-10-01','2026-11-30',0,null]);
+ const second=await rpc(db,'data_market_records',[sid,'2026-10-01','2026-11-30',1,null]);
+ assert.equal(first.total,61);assert.equal(first.items.length,50);assert.equal(second.items.length,11);
+ assert.equal(new Set([...first.items,...second.items].map(r=>r.m.trade_date)).size,61);
+ assert.equal(first.items[0].m.signal.close,first.items[0].m.close);
+ const selected=await rpc(db,'data_market_records',[sid,'2026-10-02','2026-10-04',0,'tencent']);assert.equal(selected.total,2);
+ assert.deepEqual(selected.items.map(r=>r.m.trade_date),['2026-10-04','2026-10-02']);
+});
+test('read-model writes require the actual task object and a live lease',async t=>{
+ const db=await setup(t);const queued=await rpc(db,'data_enqueue',[sid,'calculation','calculate','manual']);const task=await rpc(db,'data_claim',[queued.job_id]);
+ await db.query("select set_config('request.headers',$1,false)",[JSON.stringify({'x-data-job':task.job_id,'x-data-lease':task.lease_token})]);
+ await assert.rejects(rpc(db,'data_store_result',['22222222-2222-2222-2222-222222222222','hash',{},'test']),/wrong_object/);
+ await db.exec("update data_jobs set lease_until=now()-interval '1 second'");
+ await assert.rejects(rpc(db,'data_store_result',[sid,'hash',{},'test']),/stale_worker/);
+ assert.equal((await db.query('select count(*)::int n from data_detail_results')).rows[0].n,0);
+});
+
+test('unchanged candidate amounts confirm together and adopted evidence remains a browsable source',async t=>{
+ const db=await setup(t),original=await doc(db,'2024-12-31','structured_dividend_event'),formal=await doc(db,'2024-12-31','dividend_announcement');
+ const id=await event(db,original,'100');
+ const before=(await db.query('select created_at from dividend_events where dividend_event_id=$1',[id])).rows[0].created_at;
+ await rpc(db,'dividend_save',[{request_id:'55555555-5555-5555-5555-555555555555',id,version:1,mode:'edit',amount:'0.5',total:'100',evidence_id:formal},'owner']);
+ const row=(await db.query('select * from data_dividend_records where id=$1',[id])).rows[0];assert.equal(row.amount_status,'verified');assert.equal(row.total_status,'verified');assert.equal(row.version,1);assert.deepEqual(row.created_at,before);
+ const sources=(await db.query("select id from data_source_records where category='dividend'")).rows;assert(sources.some(s=>s.id===formal));assert(sources.some(s=>s.id===original));
+});

@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 from typing import Any
+from .dividends import dividend_field_verified
 
 
 METRICS = {
@@ -51,6 +52,14 @@ def _source(fact: dict, documents: dict[str, dict]) -> dict:
     document = documents.get(str(fact.get("source_document_id")), {})
     return {
         "report_period": fact.get("report_period"),
+        "period_type": fact.get("period_type"),
+        "fact_id": fact.get("financial_fact_id"),
+        "fact_version": fact.get("version"),
+        "document_id": fact.get("source_document_id"),
+        "document_hash": document.get("content_hash"),
+        "revision_basis": (fact.get("review_data") or {}).get("revision_basis"),
+        "value": str(fact.get("value")) if fact.get("value") is not None else None,
+        "unit": fact.get("unit"),
         "source": document.get("source"),
         "announcement_date": fact.get("announcement_date") or document.get("announcement_date"),
         "url": document.get("document_url"),
@@ -66,6 +75,11 @@ def _cell(fact: dict | None, previous: dict | None, metric: str, documents: dict
     if metric in AMOUNTS and previous is None and _quarter(fact["report_period"]) != 1:
         return {"value": None, "status": "数据不足", "reason": "缺少上一累计报告"}
     if previous:
+        current_revision = (fact.get("review_data") or {}).get("revision_basis")
+        prior_revision = (previous.get("review_data") or {}).get("revision_basis")
+        if ((fact.get("unit") is not None and fact.get("unit") != previous.get("unit"))
+                or (current_revision and prior_revision and current_revision != prior_revision)):
+            return {"value": None, "status": "数据不足", "reason": "累计输入口径不一致"}
         prior = _decimal(previous.get("value"))
         if prior is None or previous.get("period_type") not in ("year_to_date", "annual"):
             return {"value": None, "status": "数据不足", "reason": "上一累计报告口径不一致"}
@@ -97,7 +111,7 @@ def _dividend_year(year: int, events: list[dict], review: dict | None, profit: D
         if _year(event.get("report_period")) != year or not event.get("is_current"):
             continue
         key = event.get("plan_key")
-        if event.get("verification_status") != "verified":
+        if not dividend_field_verified(event, "amount"):
             # A later candidate invalidates an earlier complete-year review.
             unresolved = True
             continue
@@ -131,11 +145,16 @@ def _dividend_year(year: int, events: list[dict], review: dict | None, profit: D
             unresolved = True
             continue
         has_amount = True
-        if cash_total is None or cash_total < 0:
+        if cash_total is None or cash_total < 0 or not dividend_field_verified(event, "total"):
             total_missing = True
         else:
             total += cash_total
     complete = bool(review and review.get("status") == "complete" and review.get("source_document_id"))
+    scope = (review or {}).get("evidence_scope") or {}
+    explicit_zero = bool((review or {}).get("zero_confirmed") and scope.get("full_year")
+                         and scope.get("cash_dividend_conclusion") == "zero")
+    if implemented + approved == 0 and not explicit_zero:
+        complete = False
     status = ("待核对" if unresolved else "方案待批准" if pending_approval
               else "已核验" if complete
               else "—（尚无具体方案）" if review and review.get("status") == "authorization_only"
@@ -175,10 +194,15 @@ def build_quarterly(
         if (year and quarter and metric in METRICS and fact.get("is_current")
                 and fact.get("source_document_id")
                 and str(fact["source_document_id"]) in sources
-                and fact.get("period_type") == expected_type):
-            reported[(year, quarter, metric)] = fact
+                and (fact.get("period_type") == expected_type
+                     or (metric == "asset_liability_ratio" and fact.get("period_type") == "quarter_end"))):
+            key = (year, quarter, metric)
+            if key in reported and reported[key].get("period_type") == "quarter_end":
+                continue
+            reported[key] = fact
+            verified.pop(key, None)
             if fact.get("verification_status") == "verified":
-                verified[(year, quarter, metric)] = fact
+                verified[key] = fact
     reviews = {int(row["fiscal_year"]): row for row in year_reviews
                if str(row.get("source_document_id")) in sources}
     if not reported:
@@ -216,6 +240,11 @@ def build_quarterly(
                 elif fact is None:
                     candidate = reported.get((year, q, metric))
                     cell["reason"] = "该指标尚未核验" if candidate else "指标数据缺失"
+                if (metric in AMOUNTS and fact is not None and _decimal(fact.get("value")) is not None
+                        and q > 1 and prior is None):
+                    previous_candidate = reported.get((year, q - 1, metric))
+                    if previous_candidate and _decimal(previous_candidate.get("value")) is not None:
+                        cell["reason"] = "前期累计值待核实"
                 cells.append(cell)
             last = max((q for q in range(1, 5) if (year, q, metric) in verified), default=0)
             current = verified.get((year, last, metric)) if last else None

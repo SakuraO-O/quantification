@@ -281,3 +281,160 @@ test('worker failure cancels queued checks without altering cloud publication jo
  assert.equal((await db.query('select input_revision from dashboard_publication_state')).rows[0].input_revision,before);
  await db.exec('set role authenticated');await assert.rejects(rpc(db,'review_heartbeat',['online']),/permission denied/);await db.exec('reset role');
 });
+
+
+test('financial data reads dictionary metrics and history with exact decimals and service-only access', async t => {
+  const db = await setup(t);
+  const doc = await document(db);
+  await db.query(`insert into financial_facts
+    (security_id,report_period,metric_code,value,unit,period_type,source_document_id,version,is_current)
+    values ($1,'2024-12-31','earnings_per_share',1.234567890123456789,'CNY/share','annual',$2,1,false),
+           ($1,'2024-12-31','earnings_per_share',2.234567890123456789,'CNY/share','annual',$2,2,true)`, [sid, doc]);
+  let rows = (await db.query(`select value,version,is_current,report_year from financial_data_records order by version`)).rows;
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].value, '1.234567890123456789');
+  assert.equal(rows[1].value, '2.234567890123456789');
+  assert.equal(rows[1].report_year, 2024);
+  await db.exec('set role service_role');
+  assert.equal((await db.query('select * from financial_data_records where is_current')).rows.length, 1);
+  await db.exec('reset role; set role authenticated');
+  await assert.rejects(db.query('select * from financial_data_records'), /permission denied/);
+  await db.exec('reset role');
+  await db.query('update securities set is_active=false where security_id=$1', [sid]);
+  assert.equal((await db.query('select * from financial_data_records')).rows.length, 0);
+});
+
+
+test('independent quarterly observations coexist with cumulative facts and update only their own period basis', async t => {
+  const db = await setup(t);
+  const doc = await document(db, 'eastmoney', '2025-06-30', '2025-08-01');
+  const observe = async (basis, value, hash) => rpc(db, 'review_observe', ['financial', sid, {
+    source_document_id: doc, observation_hash: hash,
+    fact: {report_period:'2025-06-30',metric_code:'roe',value,unit:'percent',period_type:basis},
+  }]);
+  const cumulative = await observe('year_to_date', '12', 'cumulative-v1');
+  const single = await observe('single_quarter', '5', 'single-v1');
+  assert.notEqual(cumulative.id, single.id);
+  const current = await rpc(db, 'review_item', ['financial', cumulative.id]);
+  const singleItem = await rpc(db, 'review_item', ['financial', single.id]);
+  assert.equal(current.object_key, 'financial:' + sid + ':2025-06-30:roe');
+  assert.equal(singleItem.object_key, current.object_key + ':single_quarter');
+  assert.equal((await observe('single_quarter', '5', 'single-v1')).changed, false);
+  const changed = await observe('single_quarter', '6', 'single-v2');
+  assert.equal((await rpc(db, 'review_item', ['financial', changed.id])).value, '6');
+  assert.equal((await rpc(db, 'review_item', ['financial', cumulative.id])).value, '12');
+  assert.equal((await db.query('select count(*)::int as n from financial_facts where is_current')).rows[0].n, 2);
+  await assert.rejects(db.query(`insert into financial_facts
+    (security_id,report_period,metric_code,value,unit,period_type,version)
+    values ($1,'2025-06-30','roe',7,'percent','single_quarter',99)`, [sid]), /unique/);
+  // Unknown quarter-specific evidence must not accidentally enable auto/manual verification.
+  assert.equal(singleItem.metadata_complete, false);
+});
+
+test('explicit quarter-end facts retain distinct provenance and do not replace legacy input', async t => {
+  const db = await setup(t);
+  const doc = await document(db, 'eastmoney', '2025-06-30', '2025-08-01');
+  const payload = {source_document_id:doc,observation_hash:'end-v1',fact:{
+    report_period:'2025-06-30',metric_code:'asset_liability_ratio',value:'40',unit:'percent',period_type:'quarter_end',
+  }};
+  const result = await rpc(db, 'review_observe', ['financial', sid, payload]);
+  const item = await rpc(db, 'review_item', ['financial', result.id]);
+  assert.equal(item.metadata_complete, true);
+  assert(item.object_key.endsWith(':quarter_end'));
+  assert.equal((await rpc(db, 'review_observe', ['financial', sid, payload])).changed, false);
+});
+
+
+test('financial confirm preserves version and edit atomically retains history with retry deduplication', async t => {
+  const db = await setup(t), doc = await document(db), item = await fact(db, doc);
+  const created = (await db.query('select created_at::text as stamp from financial_facts where financial_fact_id=$1',[item.id])).rows[0].stamp;
+  const confirm = {request_id:'22222222-2222-2222-2222-222222222222',id:item.id,version:item.version,mode:'confirm',evidence_id:doc};
+  const saved = await rpc(db,'financial_save',[confirm,'user']);
+  assert.equal(saved.item.id,item.id); assert.equal(saved.item.version,item.version);
+  assert.equal(saved.item.verification_status,'verified');
+  assert.equal((await db.query('select created_at::text as stamp from financial_facts where financial_fact_id=$1',[item.id])).rows[0].stamp,created);
+  assert.equal((await rpc(db,'financial_save',[confirm,'user'])).replayed,true);
+  const editPayload = {...confirm,request_id:'33333333-3333-3333-3333-333333333333',mode:'edit',value:'0'};
+  const edited = await rpc(db,'financial_save',[editPayload,'user']);
+  assert.notEqual(edited.item.id,item.id); assert.equal(edited.item.value,'0');
+  assert.equal(edited.item.version,item.version+1); assert.equal(edited.item.verification_status,'verified');
+  assert.equal((await db.query('select is_current,value::text from financial_facts where financial_fact_id=$1',[item.id])).rows[0].is_current,false);
+  assert.equal((await rpc(db,'financial_save',[editPayload,'user'])).item.id,edited.item.id);
+  await assert.rejects(rpc(db,'financial_save',[{...editPayload,value:'1'},'user']),/request_reused/);
+  await assert.rejects(rpc(db,'financial_save',[{...editPayload,request_id:'44444444-4444-4444-4444-444444444444'},'user']),/version_changed/);
+  assert.equal((await db.query('select count(*)::int as n from financial_facts')).rows[0].n,2);
+});
+
+test('structured financial evidence must actually support the submitted metric and value', async t => {
+  const db = await setup(t), doc = await document(db,'eastmoney'), item = await fact(db,doc);
+  const payload={request_id:'22222222-2222-2222-2222-222222222222',id:item.id,version:item.version,mode:'confirm',evidence_id:doc};
+  await assert.rejects(rpc(db,'financial_save',[payload,'user']),/evidence_value_mismatch/);
+  await db.query('update source_documents set normalized_facts=$1 where source_document_id=$2',[
+    JSON.stringify([{report_period:'2024-12-31',metric_code:'net_profit',period_type:'annual',unit:'CNY',value:'100.00'}]),doc]);
+  const result=await rpc(db,'financial_save',[payload,'user']);
+  assert.equal(result.item.verification_status,'verified');
+  await assert.rejects(rpc(db,'financial_save',[{...payload,request_id:'33333333-3333-3333-3333-333333333333',mode:'edit',value:'101'},'user']),/evidence_value_mismatch/);
+  assert.equal((await db.query('select count(*)::int as n from financial_facts')).rows[0].n,1);
+  assert.equal((await db.query("select count(*)::int as n from review_events where event_type='financial_save'")).rows[0].n,1);
+});
+
+test('financial manual saves reject wrong scope, active jobs and direct browser execution', async t => {
+  const db=await setup(t),doc=await document(db),other=await document(db,'formal','2023-12-31'),item=await fact(db,doc);
+  const payload={request_id:'22222222-2222-2222-2222-222222222222',id:item.id,version:item.version,mode:'edit',value:'-12.12345678901234',evidence_id:doc};
+  await assert.rejects(rpc(db,'financial_save',[{...payload,evidence_id:other},'user']),/evidence_required/);
+  const job=await rpc(db,'review_enqueue',['financial',item.id,'user']);
+  await assert.rejects(rpc(db,'financial_save',[payload,'user']),/task_active/);
+  await rpc(db,'review_heartbeat',['offline']);
+  const saved=await rpc(db,'financial_save',[payload,'user']);
+  assert.equal(saved.item.value,'-12.12345678901234');
+  assert.equal((await db.query('select state from review_jobs where job_id=$1',[job.job_id])).rows[0].state,'cancelled');
+  await db.exec('set role authenticated');
+  await assert.rejects(rpc(db,'financial_save',[payload,'user']),/permission denied/);
+});
+
+
+test('unchanged candidate edits confirm in place and per-share metrics use the same audited save', async t => {
+  const db=await setup(t),doc=await document(db),item=await fact(db,doc);
+  const payload={request_id:'22222222-2222-2222-2222-222222222222',id:item.id,version:item.version,mode:'edit',value:'100',evidence_id:doc};
+  const same=await rpc(db,'financial_save',[payload,'user']);
+  assert.equal(same.item.id,item.id);assert.equal(same.item.version,item.version);
+  assert.equal(same.item.evidence_id,doc);
+  const eps=(await db.query(`insert into financial_facts
+    (security_id,report_period,metric_code,value,unit,period_type,source_document_id)
+    values($1,'2024-12-31','earnings_per_share',1.2,'CNY/share','annual',$2) returning financial_fact_id`,[sid,doc])).rows[0];
+  const saved=await rpc(db,'financial_save',[{...payload,request_id:'33333333-3333-3333-3333-333333333333',id:eps.financial_fact_id,version:1,value:'-0.123456'},'user']);
+  assert.equal(saved.item.value,'-0.123456');assert.equal(saved.item.unit,'CNY/share');
+});
+
+
+test('manual edits bind their actual adopted document and keep the prior source observation', async t => {
+  const db=await setup(t),source=await document(db,'eastmoney'),official=await document(db),item=await fact(db,source);
+  const result=await rpc(db,'financial_save',[{
+    request_id:'22222222-2222-2222-2222-222222222222',id:item.id,version:item.version,mode:'edit',value:'110',evidence_id:official,
+  },'user']);
+  assert.equal(result.item.source_document_id,official);
+  assert.equal(result.item.evidence_id,official);
+  const old=(await db.query('select source_document_id,value::text from financial_facts where financial_fact_id=$1',[item.id])).rows[0];
+  assert.equal(old.source_document_id,source);assert.equal(old.value,'100');
+  const observed=await rpc(db,'review_observe',['financial',sid,{
+    source_document_id:source,observation_hash:'original-source',fact:{report_period:'2024-12-31',metric_code:'net_profit',value:'100',unit:'CNY',period_type:'annual'},
+  }]);
+  assert.equal(observed.changed,false);
+  assert.equal((await rpc(db,'review_item',['financial',result.item.id])).value,'110');
+});
+
+
+test('financial save rolls back new versions, verification and pending publication if audit persistence fails', async t => {
+  const db=await setup(t),doc=await document(db),item=await fact(db,doc);
+  const before=await rpc(db,'review_revision');
+  await db.exec(`create function fail_financial_audit() returns trigger language plpgsql as $$
+    begin if new.event_type='financial_save' then raise exception 'audit_unavailable'; end if; return new; end $$;
+    create trigger fail_financial_audit before insert on review_events for each row execute function fail_financial_audit();`);
+  await assert.rejects(rpc(db,'financial_save',[{
+    request_id:'22222222-2222-2222-2222-222222222222',id:item.id,version:item.version,mode:'edit',value:'110',evidence_id:doc,
+  },'user']),/audit_unavailable/);
+  const current=await rpc(db,'review_item',['financial',item.id]);
+  assert.equal(current.value,'100');assert.equal(current.verification_status,'candidate');
+  assert.equal((await db.query('select count(*)::int as n from financial_facts')).rows[0].n,1);
+  assert.equal(await rpc(db,'review_revision'),before);
+});

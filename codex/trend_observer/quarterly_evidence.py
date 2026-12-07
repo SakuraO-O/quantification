@@ -75,6 +75,8 @@ def import_quarterly_evidence(store: SupabaseStore, manifest: dict, fetch_docume
             "report_period": _checked_date(item["report_period"]),
             "announcement_date": _checked_date(item["announcement_date"]),
             "document_url": url, "content_hash": digest,
+            "evidence_scope": item.get("evidence_scope", {}),
+            "normalized_facts": [],
         }
     facts = []
     for item in manifest.get("facts", []):
@@ -82,11 +84,25 @@ def import_quarterly_evidence(store: SupabaseStore, manifest: dict, fetch_docume
         if metric not in METRICS or item["document"] not in documents:
             raise ValueError("财报指标或公告键无效")
         q = _quarter(period)
-        if q is None or item["period_type"] != ("annual" if q == 4 else "year_to_date"):
+        independent = metric == "roe" and item["period_type"] == "single_quarter"
+        point = metric == "asset_liability_ratio" and item["period_type"] == "quarter_end"
+        if q is None or (not independent and not point and item["period_type"] != ("annual" if q == 4 else "year_to_date")):
             raise ValueError("财报报告期与累计/年度口径不一致")
+        if metric == "asset_liability_ratio":
+            item = dict(item, period_type="quarter_end")
+        metadata = item.get("period_metadata") or {}
+        if independent:
+            from .data_details import independent_roe
+            evidence = {**metadata, "metric_code": metric, "period_type": "single_quarter", "report_period": period, "unit": "percent", "value": _checked_amount(item["value"])}
+            probe = {"report_period": period, "metric_code": metric, "period_type": "single_quarter", "source_document_id": item["document"],
+                     "value": _checked_amount(item["value"]), "review_data": {"revision_basis": metadata.get("revision_basis")}}
+            if not independent_roe(probe, {item["document"]: {"normalized_facts": [evidence]}}):
+                raise ValueError("单季ROE缺少期间、未年化、加权或修订依据")
         if documents[item["document"]]["report_period"] != period:
             raise ValueError("财报数值的报告期与正式公告不一致")
         facts.append({**item, "report_period": period, "value": _checked_amount(item["value"])})
+        documents[item["document"]]["normalized_facts"].append({**metadata, "metric_code": metric,
+          "report_period": period,"period_type": item["period_type"],"value": _checked_amount(item["value"]),"unit": METRICS[metric][1]})
     events = []
     for item in manifest.get("dividends", []):
         period = _checked_date(item["report_period"])
@@ -132,7 +148,7 @@ def import_quarterly_evidence(store: SupabaseStore, manifest: dict, fetch_docume
             raise ValueError("年度分红核验依据无效")
         reviews.append(item)
 
-    fact_keys = [(item["report_period"], item["metric_code"]) for item in facts]
+    fact_keys = [(item["report_period"], item["metric_code"], item["period_type"]) for item in facts]
     plan_keys = [str(item["plan_key"]) for item in events]
     if len(fact_keys) != len(set(fact_keys)) or len(plan_keys) != len(set(plan_keys)):
         raise ValueError("核验清单含重复的财报指标或分红方案")
@@ -141,7 +157,7 @@ def import_quarterly_evidence(store: SupabaseStore, manifest: dict, fetch_docume
     # one REST query per fact made a normal import unnecessarily slow.
     fact_history: dict[tuple[str, str], list[dict]] = {}
     for row in store.select("financial_facts",
-                            select="financial_fact_id,report_period,metric_code,value,version,source_document_id,verification_status,is_current",
+                            select="financial_fact_id,report_period,metric_code,period_type,value,version,source_document_id,verification_status,is_current",
                             filters={"security_id": f"eq.{sid}"}, order="report_period.asc,metric_code.asc,version.asc"):
         fact_history.setdefault((str(row["report_period"]), row["metric_code"]), []).append(row)
     event_history: dict[str, list[dict]] = {}
@@ -174,7 +190,7 @@ def import_quarterly_evidence(store: SupabaseStore, manifest: dict, fetch_docume
     written = {"facts": 0, "dividends": 0, "reviews": 0}
     for item in facts:
         history = fact_history.get((item["report_period"], item["metric_code"]), [])
-        prior = next((row for row in history if row.get("is_current")), None)
+        prior = next((row for row in history if row.get("is_current") and row.get("period_type") == item["period_type"]), None)
         document_id = document_ids[item["document"]]
         if (prior and Decimal(str(prior["value"])) == Decimal(item["value"])
                 and prior["source_document_id"] == document_id
@@ -187,6 +203,7 @@ def import_quarterly_evidence(store: SupabaseStore, manifest: dict, fetch_docume
             "source_document_id": document_id, "version": max((int(row["version"]) for row in history), default=0) + 1,
             "verification_status": "verified", "verified_by": reviewer, "verified_at": checked_at,
             "is_current": False,
+            "review_data": {"revision_basis": (item.get("period_metadata") or {}).get("revision_basis")},
         })[0]
         try:
             if prior:
@@ -255,6 +272,8 @@ def import_quarterly_evidence(store: SupabaseStore, manifest: dict, fetch_docume
             "security_id": sid, "fiscal_year": int(item["fiscal_year"]), "status": item["status"],
             "source_document_id": document_ids[item["document"]],
             "reviewed_by": reviewer, "reviewed_at": checked_at,
+            "zero_confirmed": documents[item["document"]].get("evidence_scope", {}).get("cash_dividend_conclusion") == "zero",
+            "evidence_scope": documents[item["document"]].get("evidence_scope", {}),
         }, "security_id,fiscal_year")
         written["reviews"] += 1
     return written
