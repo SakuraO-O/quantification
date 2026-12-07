@@ -145,3 +145,30 @@ test('unchanged candidate amounts confirm together and adopted evidence remains 
  const row=(await db.query('select * from data_dividend_records where id=$1',[id])).rows[0];assert.equal(row.amount_status,'verified');assert.equal(row.total_status,'verified');assert.equal(row.version,1);assert.deepEqual(row.created_at,before);
  const sources=(await db.query("select id from data_source_records where category='dividend'")).rows;assert(sources.some(s=>s.id===formal));assert(sources.some(s=>s.id===original));
 });
+
+test('all fourteen supported source metrics can replace their current fact without expanding the legacy Wind queue',async t=>{
+ const db=await setup(t),first=await doc(db),second=await doc(db);
+ const definitions=(await db.query("select metric_code,unit from metric_definitions where metric_code in ('net_profit','deducted_net_profit','revenue','operating_cashflow','roe','asset_liability_ratio','earnings_per_share','free_cashflow','interest_debt_ratio','operating_cashflow_per_share','capital_ratio','net_interest_margin','non_performing_loan_ratio','provision_coverage')")).rows;
+ assert.equal(definitions.length,14);
+ for(const {metric_code,unit} of definitions){
+  const period_type=['asset_liability_ratio','interest_debt_ratio','capital_ratio','non_performing_loan_ratio','provision_coverage'].includes(metric_code)?'quarter_end':'annual';
+  const original=(await db.query("insert into financial_facts(security_id,report_period,metric_code,value,unit,period_type,source_document_id,is_current) values($1,'2024-12-31',$2,1,$3,$4,$5,true) returning financial_fact_id",[sid,metric_code,unit,period_type,first])).rows[0].financial_fact_id;
+  const result=await rpc(db,'review_observe',['financial',sid,{source_document_id:second,observation_hash:metric_code+'-new',fact:{report_period:'2024-12-31',metric_code,value:'2',unit,period_type}},'source']);
+  assert.equal(result.changed,true,metric_code);assert.notEqual(result.id,original);
+  const item=await rpc(db,'review_item',['financial',result.id]);assert.equal(item.value,'2');assert.equal(item.version,2);
+ }
+ assert.equal((await db.query("select count(*)::int n from quarterly_review_records where kind='financial'")).rows[0].n,6);
+ assert.equal((await db.query('select count(*)::int n from review_jobs')).rows[0].n,0);
+ await db.exec('set role authenticated');await assert.rejects(db.query('select * from review_current_records'),/permission denied/);
+});
+test('older financial and dividend facts remain observable outside the legacy workbench reporting window',async t=>{
+ const db=await setup(t),recent=await doc(db,'2026-12-31'),old=await doc(db,'2010-12-31'),next=await doc(db,'2010-12-31');
+ await db.query("insert into financial_facts(security_id,report_period,metric_code,value,unit,period_type,source_document_id,is_current) values($1,'2026-12-31','revenue',10,'CNY','annual',$2,true),($1,'2010-12-31','revenue',1,'CNY','annual',$3,true)",[sid,recent,old]);
+ const dividend=(await db.query("insert into dividend_events(security_id,report_period,fiscal_year,plan_key,announcement_id,event_stage,cash_dividend_per_share,source_document_id,is_current) values($1,'2010-12-31',2010,'old-plan','old-announcement','proposal',0.5,$2,true) returning dividend_event_id",[sid,old])).rows[0].dividend_event_id;
+ const oldItem=await rpc(db,'review_item',['dividend',dividend]);assert.equal(oldItem.metadata_complete,false);
+ const financial=await rpc(db,'review_observe',['financial',sid,{source_document_id:next,observation_hash:'old-revenue-new',fact:{report_period:'2010-12-31',metric_code:'revenue',value:'2',unit:'CNY',period_type:'annual'}},'source']);assert.equal(financial.changed,true);
+ const plan=await rpc(db,'review_observe',['dividend',sid,{source_document_id:next,observation_hash:'old-plan-new',fact:{report_period:'2010-12-31',fiscal_year:2010,plan_key:'old-plan',announcement_id:'old-announcement',event_stage:'proposal',value:'0.6'}},'source']);assert.equal(plan.changed,true);
+ assert.equal((await rpc(db,'review_item',['dividend',plan.id])).value,'0.6');
+ assert.equal((await db.query("select count(*)::int n from quarterly_review_records where report_period='2010-12-31'")).rows[0].n,0);
+ assert.equal((await db.query('select count(*)::int n from review_jobs')).rows[0].n,0);
+});

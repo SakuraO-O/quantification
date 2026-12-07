@@ -121,18 +121,32 @@ try {
   await expect(page.locator('#dashboard-chart-tooltip')).toBeVisible();
   await page.locator('[data-close="detail-modal"]').click();
   assert(overview.review && Number.isInteger(overview.review.pending_facts), 'Live review summary missing');
-  const bundleResponse = page.waitForResponse(r => r.request().method() === 'GET' && new URL(r.url()).pathname.endsWith('/quarterly-review/data/bundle'));
+  const bundleStarted=Date.now();
+  const bundleResponse = page.waitForResponse(r => r.request().method() === 'GET' && new URL(r.url()).pathname.endsWith('/quarterly-review/data/bundle'),{timeout:90000});
   await page.locator('[data-dd-page="data"]').click();
   const bundleReply=await bundleResponse;
   if(bundleReply.status()!==200){const body=await bundleReply.json();assert.fail(`Data maintenance bundle failed (${bundleReply.status()}: ${body.error||'unknown'})`);}
+  const bundleReadMs=Date.now()-bundleStarted;
   await expect(page.locator('#financial-prototype')).toBeVisible();
   for (const tab of ['financial','dividend','market','sources']) {
+    const marketReply=tab==='market'?page.waitForResponse(r => r.request().method()==='GET' && new URL(r.url()).pathname.endsWith('/quarterly-review/data/market'),{timeout:90000}):null;
     await page.locator(`[data-dd-tab="${tab}"]`).click();
+    if(marketReply)assert.equal((await marketReply).status(),200,'Maintenance market request failed');
     await expect(page.locator('#dd-table th').first()).toBeVisible();
+    if(tab==='financial'){
+      const item=page.locator('[data-dd-open^="financial:"]').first();
+      if(await item.count()){
+        const detailReply=page.waitForResponse(r => r.request().method()==='GET' && new URL(r.url()).pathname.includes('/financial/detail/'),{timeout:90000});
+        await item.click();assert.equal((await detailReply).status(),200,'Maintenance financial detail failed');
+        await expect(page.locator('#financial-detail .fm-value')).toBeVisible();
+        await page.locator('#financial-detail [data-dd-close]').click();
+      }
+    }
   }
   const source = page.locator('[data-dd-source-object]').first();
   if (await source.count()) {
-    await source.click();await expect(page.locator('#sources-detail')).toBeVisible();
+    const historyReply=page.waitForResponse(r => r.request().method()==='GET' && new URL(r.url()).pathname.endsWith('/quarterly-review/data/source'),{timeout:90000});
+    await source.click();assert.equal((await historyReply).status(),200,'Source execution history failed');await expect(page.locator('#sources-detail')).toBeVisible();
     await expect(page.locator('#sources-detail')).toContainText('当前数据');
     await page.locator('#sources-detail [data-dd-source-close]').first().click();
   }
@@ -143,7 +157,7 @@ try {
     five_year_rows:window.__trendDashboardRuntime.histories.get('sh600938').history.length,
     status:document.querySelector('#dashboard-publication-status').textContent
   }));
-  console.log(JSON.stringify({production_acceptance:'passed',...result,review_counts:{pending_facts:overview.review.pending_facts,pending_years:overview.review.pending_years}}));
+  console.log(JSON.stringify({production_acceptance:'passed',data_bundle_ms:bundleReadMs,...result,review_counts:{pending_facts:overview.review.pending_facts,pending_years:overview.review.pending_years}}));
 } finally {
   if (browser) await browser.close();
   const response = await fetch(config.supabaseUrl+'/auth/v1/logout?scope=local', {

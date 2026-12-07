@@ -15,7 +15,7 @@ let financialFailure = false;
 let dataTables: Record<string,Array<Record<string,unknown>>> = {};
 let dataRpc: Record<string,unknown> = {};
 let enqueueFailure = false;
-let hashFailure=false,hashDelay=false,activeHashes=0,maxHashes=0;
+let hashFailure=false,hashDelay=false,activeHashes=0,maxHashes=0,financialCap=1000;
 
 let financialRows: Array<Record<string, unknown>> = [];
 const job={job_id:'11111111-1111-1111-1111-111111111111',attempt_seq:2,state:'queued',lease_until:null,lease_token:'must-not-leak'};
@@ -58,7 +58,7 @@ globalThis.fetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
   if(url.pathname==='/rest/v1/financial_data_records') {
     if (financialFailure) return json({message:'unavailable'}, 500);
     const offset = Number(url.searchParams.get('offset') || 0);
-    const limit = Number(url.searchParams.get('limit') || 50);
+    const limit = Math.min(financialCap,Number(url.searchParams.get('limit') || 50));
     const id = url.searchParams.get('id')?.replace(/^eq\./, '');
     const rows = id ? financialRows.filter(row => row.id === id) : financialRows;
     return json(rows.slice(offset, offset + limit));
@@ -68,7 +68,7 @@ globalThis.fetch=(async(input:RequestInfo|URL,init?:RequestInit)=>{
 }) as typeof fetch;
 const module=await import('./index.ts');Deno.serve=oldServe;
 function request(path:string,body?:unknown,auth=true){return new Request('https://review-test.invalid/functions/v1/quarterly-review'+path,{method:body===undefined?'GET':'POST',headers:{...(auth?{Authorization:'Bearer local-test'}:{}),'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});}
-function reset(){calls=[];conflict=false;authFailure=false;financialFailure=false;financialRows=[];dataTables={};dataRpc={};enqueueFailure=false;hashFailure=false;hashDelay=false;activeHashes=0;maxHashes=0;}
+function reset(){calls=[];conflict=false;authFailure=false;financialFailure=false;financialRows=[];dataTables={};dataRpc={};enqueueFailure=false;hashFailure=false;hashDelay=false;activeHashes=0;maxHashes=0;financialCap=1000;}
 
 Deno.test('review requires login, with no business role gate',async()=>{
   reset();let response=await handler(request('/summary',undefined,false));assertEquals(response.status,401);await response.body?.cancel();
@@ -273,9 +273,20 @@ Deno.test('data version checks stay per-stock and bounded instead of scanning ev
  dataTables.securities=Array.from({length:15},(_,i)=>({security_id:'stock-'+i,is_active:true,asset_type:'股票'}));
  const response=await handler(request('/data/bundle'));assertEquals(response.status,200);await response.body?.cancel();
  assertEquals(calls.filter(c=>c.url.pathname.endsWith('/data_hashes')).map(c=>c.body.p_security).sort(),dataTables.securities.map(s=>s.security_id).sort());
- assert(maxHashes<=4&&maxHashes>=2);assert(!calls.some(c=>c.url.pathname.endsWith('/data_result_status')));
+ assertEquals(maxHashes,1);assert(!calls.some(c=>c.url.pathname.endsWith('/data_result_status')));
  reset();dataTables.securities=[{security_id:'stock',is_active:true,asset_type:'股票'}];hashFailure=true;
  const failed=await handler(request('/data/bundle'));assertEquals(failed.status,500);assertEquals((await failed.json()).error,'data_read_failed');
+});
+
+
+Deno.test('history pagination continues through a smaller server row cap without dropping records',async()=>{
+ reset();financialCap=137;
+ financialRows=Array.from({length:701},(_,i)=>({id:String(i),is_current:i%2===0,value:'123.12345678901234'}));
+ const response=await handler(request('/data/bundle'));assertEquals(response.status,200);
+ const result=await response.json();assertEquals(result.financial.length,701);assertEquals(new Set(result.financial.map((r:{id:string})=>r.id)).size,701);
+ assertEquals(result.financial.at(-1).value,'123.12345678901234');
+ const offsets=calls.filter(c=>c.url.pathname.endsWith('/financial_data_records')).map(c=>c.url.searchParams.get('offset'));
+ assertEquals(offsets,['0','137','274','411','548','685','701']);
 });
 
 Deno.test('restore review test process boundaries',()=>{
