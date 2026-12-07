@@ -273,7 +273,7 @@ Deno.test('data version checks stay per-stock and bounded instead of scanning ev
  dataTables.securities=Array.from({length:15},(_,i)=>({security_id:'stock-'+i,is_active:true,asset_type:'股票'}));
  const response=await handler(request('/data/bundle'));assertEquals(response.status,200);await response.body?.cancel();
  assertEquals(calls.filter(c=>c.url.pathname.endsWith('/data_hashes')).map(c=>c.body.p_security).sort(),dataTables.securities.map(s=>s.security_id).sort());
- assert(maxHashes<=4&&maxHashes>=2);assert(!calls.some(c=>c.url.pathname.endsWith('/data_result_status')));
+ assertEquals(maxHashes,1);assert(!calls.some(c=>c.url.pathname.endsWith('/data_result_status')));
  reset();dataTables.securities=[{security_id:'stock',is_active:true,asset_type:'股票'}];hashFailure=true;
  const failed=await handler(request('/data/bundle'));assertEquals(failed.status,500);assertEquals((await failed.json()).error,'data_read_failed');
 });
