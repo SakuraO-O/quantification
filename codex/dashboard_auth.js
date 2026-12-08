@@ -7,6 +7,8 @@
     refresh: "trend-dashboard-refresh-token",
     expires: "trend-dashboard-token-expires-at"
   };
+  let refreshPromise = null;
+  let sessionGeneration = 0;
   let pendingResolve = null;
   let pendingPromise = null;
 
@@ -14,6 +16,7 @@
   const validPublishableKey = key => key.startsWith("sb_publishable_") || key.startsWith("eyJ");
 
   function clearSession() {
+    sessionGeneration++;
     sessionStorage.removeItem(storage.access);
     sessionStorage.removeItem(storage.refresh);
     sessionStorage.removeItem(storage.expires);
@@ -46,14 +49,14 @@
       clearSession();
       return null;
     }
-    try {
-      const payload = await tokenRequest("refresh_token", {refresh_token: refreshToken});
-      saveSession(payload);
-      return payload.access_token;
-    } catch {
-      clearSession();
-      return null;
-    }
+    if(refreshPromise)return refreshPromise;
+    const generation=sessionGeneration;
+    const promise=(async()=>{try {
+      const payload=await tokenRequest('refresh_token',{refresh_token:refreshToken});
+      if(generation!==sessionGeneration)return null;
+      saveSession(payload);return payload.access_token;
+    }catch {if(generation===sessionGeneration)clearSession();return null;}finally{if(refreshPromise===promise)refreshPromise=null;}})();
+    refreshPromise=promise;return promise;
   }
 
   function setError(message = "") {

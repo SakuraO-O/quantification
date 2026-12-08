@@ -27,6 +27,18 @@
     return {start:at(7),end:at(1)};
   }
   const state = {loggedIn:false,visible:false,tab:'financial',views:{financial:'period',dividend:'plans',market:'daily',sources:'overview'},filters:{financial:{},dividend:{},market:marketRange(),sources:{}},pages:{},bundle:null,market:{items:[],total:0},sequence:0,marketSequence:0,detailSequence:0,detail:null,form:null,busy:false,navigation:[],index:0};
+  const Cache=window.TrendVersionCache;
+  const pageCache=new Cache.VersionCache(),navigationCache=new Cache.VersionCache(2,2*1024*1024),inFlight=new Map();
+  let epoch=0,loadController=null,detailController=null;
+  const performanceReads=[],scrollPositions=new Map();
+  window.__trendDataPerformance=performanceReads;
+  function acceptRevisions(revisions) {
+    if(!revisions)return;
+    pageCache.invalidate(e=>e.stamp!==Cache.stamp(revisions,e.scope));
+    navigationCache.invalidate(e=>e.stamp!==Cache.stamp(revisions,'financial'));
+    state.revisions=revisions;
+  }
+  function resetCache(){epoch++;pageCache.clear();navigationCache.clear();scrollPositions.clear();state.renderedKey=null;loadController?.abort();detailController?.abort();inFlight.clear();}
   const main = document.querySelector('main');
   const nav = document.createElement('nav'); nav.className='dd-navigation';nav.hidden=true;
   nav.setAttribute('aria-label','主导航');
@@ -40,13 +52,22 @@
   const modal = document.createElement('dialog');modal.id='sources-detail';modal.setAttribute('aria-label','来源与更新详情');document.body.append(modal);
   let sourceContext = null;
 
-  async function api(path, body) {
-    const token = await auth.getAccessToken();
-    if (!token || !state.loggedIn) throw new Error('unauthorized');
-    const response = await fetch(base+path,{method:body===undefined?'GET':'POST',headers:{Authorization:`Bearer ${token}`,apikey:auth.publishableKey(),'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
-    return result;
+  function api(path, body, signal) {
+    const key=epoch+':'+path,existing=inFlight.get(key);
+    if(body===undefined&&existing&&!existing.signal?.aborted)return existing.promise;
+    const promise=(async()=>{
+      const token=await auth.getAccessToken();
+      if(!token||!state.loggedIn)throw new Error('unauthorized');
+      const url=new URL(base+path);if(body===undefined&&config.queryRegion)url.searchParams.set('forceFunctionRegion',config.queryRegion);
+      const response=await fetch(url.toString(),{method:body===undefined?'GET':'POST',signal,headers:{Authorization:`Bearer ${token}`,apikey:auth.publishableKey(),'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})});
+      const result=await response.json();
+      state.responseMetric={request_id:response.headers.get('X-Request-ID'),server_timing:response.headers.get('Server-Timing'),db_requests:Number(response.headers.get('X-Query-Count')||0)};
+      if(response.status===401){resetCache();auth.clearSession();window.dispatchEvent(new CustomEvent('trend-dashboard-signed-out'));auth.showGate('登录已失效，请重新登录。');}
+      if(!response.ok)throw new Error(result.error||`HTTP ${response.status}`);
+      return result;
+    })();
+    if(body!==undefined)return promise;
+    inFlight.set(key,{promise,signal});promise.finally(()=>{if(inFlight.get(key)?.promise===promise)inFlight.delete(key);}).catch(()=>{});return promise;
   }
   const messages = {financial_version_changed:'该数据已有新版本。输入已保留，请取消后刷新核对。',dividend_version_changed:'该方案已有新版本。输入已保留，请取消后刷新核对。',financial_task_active:'该记录有活动核对任务，请稍后刷新。',dividend_task_active:'该方案有活动核对任务，请稍后刷新。',data_object_busy:'来源正在更新，请稍后重试。',financial_evidence_value_mismatch:'该来源记录不支持当前指标或数值，请选择对应正式报告。',dividend_evidence_incomplete:'该来源记录不能同时支持两项金额，请选择完整正式依据。',financial_basis_incomplete:'期间或来源口径尚不完整，请补齐真实依据。',dividend_basis_incomplete:'方案口径尚不完整，请补齐可靠来源。',dividend_year_zero_evidence:'尚无明确覆盖全年、无现金分红的正式依据。',dividend_year_changed:'年度事项已变化，请重新核对。',dividend_year_not_ready:'请先核实该年度的方案事项，或等待完整年报依据。',unauthorized:'登录已失效，请重新登录。'};
   function friendly(error) { const value=String(error.message || error);return Object.entries(messages).find(([key])=>value.includes(key))?.[1] || '操作未完成，请重试。已提交请求将按原请求编号查询处理。'; }
@@ -67,23 +88,46 @@
     for(const key of keys)if(f[key])params.set(key,String(f[key]));
     return params;
   }
-  async function load(quiet=false) {
-    const sequence=++state.sequence,tab=state.tab,view=selectedView(),params=queryFor();
-    state.loading=(state.loading||0)+1;
-    if (!quiet) message('正在读取入库数据…');
+  async function load(quiet=false,force=false) {
+    loadController?.abort();loadController=new AbortController();const signal=loadController.signal;
+    const sequence=++state.sequence,tab=state.tab,view=selectedView(),params=queryFor(),key=params.toString(),started=performance.now();
+    const scroller=root.querySelector('#dd-table');
+    if(state.renderedKey&&scroller.firstElementChild){scrollPositions.delete(state.renderedKey);scrollPositions.set(state.renderedKey,{top:scroller.scrollTop,left:scroller.scrollLeft});while(scrollPositions.size>8)scrollPositions.delete(scrollPositions.keys().next().value);}
+    const renderPage=()=>{render();const position=scrollPositions.get(key);scroller.scrollTop=position?.top||0;scroller.scrollLeft=position?.left||0;state.renderedKey=key;};
+    const entry=config.dataCacheEnabled===true&&!force&&pageCache.get(key);let visible=null;
+    state.loading=(state.loading||0)+1;state.lastReadChanged=false;
+    if(entry&&state.bundle){state.bundle={...state.bundle,...entry.value};if(tab==='market')state.market=entry.value;renderPage();visible=performance.now()-started;message('正在核对缓存版本…');}
+    else if(!quiet){message('正在读取入库数据…');root.querySelector('#dd-table').textContent='';root.querySelector('#dd-pages').textContent='';}
     try {
-      const options=(!state.bundle||!quiet)?await api('/data/options'):null;
-      if(sequence!==state.sequence||!state.loggedIn)return false;
-      if(options)state.bundle={financial:[],dividends:[],sources:[],overview:[],models:[],annual:[],...state.bundle,...options};
+      if(entry&&state.bundle?.read_schema_version===2){
+        const revisions=await api('/data/revisions',undefined,signal);if(sequence!==state.sequence||!state.loggedIn)return false;
+        acceptRevisions(revisions);
+        if(entry.stamp===Cache.stamp(revisions,tab)){
+          state.statusUnknown=false;if(tab==='sources')renderSources();message('');performanceReads.push({...state.responseMetric,tab,view,cache:true,visible_ms:visible,confirmed_ms:performance.now()-started});if(performanceReads.length>100)performanceReads.shift();return true;
+        }
+        message('数据已变化，正在读取当前数据…');root.querySelector('#dd-table').textContent='';
+      }
+      if(!state.bundle||force||(!quiet&&!state.bundle.catalog_rev)){
+        const options=await api('/data/options',undefined,signal);if(sequence!==state.sequence||!state.loggedIn)return false;
+        state.bundle={financial:[],dividends:[],sources:[],overview:[],models:[],annual:[],...state.bundle,...options};
+      }
       toolbar();
-      if(tab==='market'){render();return true;}
-      const result=await api('/data/page?'+params);
+      let result;
+      if(tab==='market') {
+        const f=state.filters.market;if(f.start&&f.end&&f.start>f.end){message('开始日期不能晚于结束日期。',true);return false;}
+        const p=new URLSearchParams({page:String(state.pages['market:'+view]||0)});
+        for(const [k,v]of [['security_id',f.stock],['start',f.start],['end',f.end],['source',view==='daily'?f.source:null]])if(v)p.set(k,v);
+        result=await api('/data/market?'+p,undefined,signal);
+      } else result=await api('/data/page?'+params,undefined,signal);
       if(sequence!==state.sequence||tab!==state.tab||view!==selectedView()||!state.loggedIn)return false;
-      state.bundle={...state.bundle,...result};state.statusUnknown=false;
-      const key=tab+':'+view,last=Math.max(0,Math.ceil(result.total/50)-1);
-      if((state.pages[key]||0)>last){state.pages[key]=last;return load(quiet);}
-      if (!state.form) render();
-      message('');
+      acceptRevisions(result.revisions);
+      if(result.revisions?.catalog_rev!==undefined&&state.bundle.catalog_rev!==result.revisions.catalog_rev){const options=await api('/data/options',undefined,signal);if(sequence!==state.sequence)return false;state.bundle={...state.bundle,...options};}
+      state.bundle={...state.bundle,...result};if(tab==='market')state.market=result;state.statusUnknown=false;state.lastReadChanged=true;
+      const pageKey=tab+':'+view,last=Math.max(0,Math.ceil(result.total/50)-1);
+      if((state.pages[pageKey]||0)>last){state.pages[pageKey]=last;return load(quiet);}
+      if(config.dataCacheEnabled===true&&result.read_schema_version===2)pageCache.set(key,result,Cache.stamp(result.revisions,tab),tab);
+      if(!state.form)renderPage();message('');
+      performanceReads.push({...state.responseMetric,tab,view,cache:false,visible_ms:performance.now()-started,confirmed_ms:performance.now()-started});if(performanceReads.length>100)performanceReads.shift();
       for(const model of result.models||[]) {
         if(Object.values(model.valid).every(Boolean)){state.calculationRequested?.delete(model.security_id);continue;}
         if(state.calculationRequested?.has(model.security_id))continue;
@@ -91,7 +135,7 @@
         api('/data/recalculate',{security_id:model.security_id}).then(r=>{if(r.dispatch_error)message(r.dispatch_error,true);}).catch(error=>message(friendly(error),true));
       }
       return true;
-    } catch(error) {if(sequence===state.sequence) {state.statusUnknown=true;message('数据读取失败，当前状态暂未知。保留最近已知数据，请刷新重试。',true);if(state.tab==='sources'&&state.bundle)renderSources();}return false;}finally{state.loading--;}
+    }catch(error){if(error.name==='AbortError')return false;if(sequence===state.sequence){state.statusUnknown=true;message('数据读取失败，当前状态暂未知。保留最近已知数据，请刷新重试。',true);if(state.tab==='sources'&&state.bundle)renderSources();}return false;}finally{state.loading--;}
   }
   function mergeModels(models=[]) {
     const byId=new Map(state.bundle.models.map(m=>[m.security_id,m]));
@@ -201,13 +245,6 @@
       }));
     }
   }
-  async function loadMarket() {
-    const f=state.filters.market,sequence=++state.marketSequence;
-    if(f.start&&f.end&&f.start>f.end){message('开始日期不能晚于结束日期。',true);return;}
-    const params=new URLSearchParams({page:String(state.pages['market:'+selectedView()]||0)});
-    for(const [key,value] of [['security_id',f.stock],['start',f.start],['end',f.end],['source',selectedView()==='daily'?f.source:null]]) if(value)params.set(key,value);
-    try {const result=await api('/data/market?'+params);if(sequence!==state.marketSequence||state.tab!=='market')return;state.market=result;toolbar();renderMarket();message('');}catch(error){if(sequence===state.marketSequence)message('行情读取失败，请刷新重试。'+friendly(error),true);}
-  }
   function renderMarket() {
     const daily=selectedView()==='daily',rows=state.market.items.filter(r=>daily?(!filter().source||r.m.source===filter().source):true);
     const headers=daily?['股票','交易日期','实际收盘 / 未复权','开盘 / 前复权','最高 / 前复权','最低 / 前复权','收盘 / 前复权','成交量 / 来源原值','来源']:['股票','交易日期','收盘 / 前复权','MA20','MA60','MA120','MA200','MA20斜率','MA60斜率','MA120斜率','MA200斜率','短期趋势','中期趋势','长期趋势'];
@@ -231,15 +268,15 @@
     const scroller=root.querySelector('#dd-table'),top=scroller.scrollTop,left=scroller.scrollLeft;
     root.querySelectorAll('[data-dd-tab]').forEach(button=>{button.classList.toggle('active',button.dataset.ddTab===state.tab);button.setAttribute('aria-current',button.dataset.ddTab===state.tab?'page':'false');});
     toolbar();
-    if(state.tab==='financial')renderFinancial();else if(state.tab==='dividend')renderDividends();else if(state.tab==='market')loadMarket();else renderSources();
+    if(state.tab==='financial')renderFinancial();else if(state.tab==='dividend')renderDividends();else if(state.tab==='market')renderMarket();else renderSources();
     scroller.scrollTop=top;scroller.scrollLeft=left;
   }
   function closeDrawer() {
     if(state.busy)return;
-    state.detailSequence++;state.detail=null;state.form=null;drawer.close();
+    detailController?.abort();state.detailSequence++;state.detail=null;state.form=null;drawer.close();
   }
   function drawerShell(title,subtitle,value,body,actions='') {
-    drawer.innerHTML=`<div class="fm-drawer"><div class="fm-drawer-head"><div><h2>${escape(title)}</h2><p>${escape(subtitle)}</p></div><div class="dd-detail-nav">${state.detail?.kind==='financial'||state.detail?.kind==='calculation'?`<button data-dd-previous ${state.index<=0||state.form?'disabled':''}>上一条</button><button data-dd-next ${state.index>=state.navigation.length-1||state.form?'disabled':''}>下一条</button>`:''}<button data-dd-close aria-label="关闭详情">关闭</button></div></div><div class="fm-value">${value}</div><div class="fm-actions">${actions}</div><div id="dd-form"></div><div class="fm-drawer-scroll">${body}</div><div id="dd-detail-error" role="alert" class="fm-form-error"></div></div>`;
+    drawer.innerHTML=`<div class="fm-drawer"><div class="fm-drawer-head"><div><h2>${escape(title)}</h2><p>${escape(subtitle)}</p></div><div class="dd-detail-nav">${state.detail?.kind==='financial'||state.detail?.kind==='calculation'?`<button data-dd-previous ${state.index<=0||state.form?'disabled':''}>上一条</button><button data-dd-next ${state.index<0||state.index>=state.navigation.length-1||state.form?'disabled':''}>下一条</button>`:''}<button data-dd-close aria-label="关闭详情">关闭</button></div></div><div class="fm-value">${value}</div><div class="fm-actions">${actions}</div><div id="dd-form"></div><div class="fm-drawer-scroll">${body}</div><div id="dd-detail-error" role="alert" class="fm-form-error"></div></div>`;
     if(!drawer.open)drawer.showModal();
   }
   function publishedFor(sid,category) {
@@ -252,10 +289,32 @@
   }
   async function openRecord(kind,id,keepNavigation=false) {
     if(state.form||state.busy)return;
+    detailController?.abort();detailController=new AbortController();
     const sequence=++state.detailSequence;
     state.detail={kind,id};
     drawerShell('正在读取详情','', '', '<p>正在读取…</p>');
     try {
+      if(state.bundle.read_schema_version===2){
+        const needNav=!keepNavigation&&(kind==='financial'||kind==='calculation'),navQuery=queryFor('financial',state.views.financial);navQuery.delete('page');
+        const navKey=navQuery.toString(),cachedNav=needNav?navigationCache.get(navKey):null;
+        const p=needNav?new URLSearchParams(navQuery):new URLSearchParams();p.set('kind',kind==='calculation'?'context':kind);
+        if(kind==='financial'||kind==='dividend')p.set('id',id);else {const [sid,period]=id.split(':');p.set('security_id',sid);p.set('period',kind==='annual'?period+'-12-31':period);}
+        if(needNav&&!cachedNav)p.set('navigation','true');
+        const detail=await api('/data/detail?'+p,undefined,detailController.signal);if(sequence!==state.detailSequence||!drawer.open)return;
+        acceptRevisions(detail.revisions);mergeModels(detail.models);state.bundle.published=detail.published;
+        if(needNav){
+          let navigation=detail.navigation;
+          if(!navigation&&cachedNav?.stamp===Cache.stamp(detail.revisions,'financial'))navigation=cachedNav.value;
+          if(!navigation){const snapshot=await api('/data/navigation?'+navQuery,undefined,detailController.signal);if(sequence!==state.detailSequence)return;navigation=snapshot.items;}
+          state.navigation=navigation;state.index=state.navigation.findIndex(r=>r.kind===kind&&r.id===id);
+          navigationCache.set(navKey,navigation,Cache.stamp(detail.revisions,'financial'),'financial');
+        }
+        if(kind==='financial'){const entry=state.navigation[state.index];if(entry?.current&&!detail.item.is_current){const current=detail.history.find(r=>r.is_current);if(current){entry.id=current.id;return openRecord(kind,current.id,true);}}state.detail={kind,id,...detail};renderFinancialDetail();}
+        else if(kind==='dividend'){state.detail={kind,id,...detail};renderDividendDetail();}
+        else if(kind==='annual'){state.detail={kind,id,...detail};renderAnnualDetail();}
+        else renderCalculation(state.navigation.find(r=>r.kind==='calculation'&&r.id===id),kind,id);
+        return;
+      }
       if(!keepNavigation&&(kind==='financial'||kind==='calculation')) {
         const snapshot=await api('/data/navigation?'+queryFor('financial',state.views.financial));
         if(sequence!==state.detailSequence||!drawer.open)return;
@@ -283,13 +342,17 @@
         if(!entry)return;
         await loadContext(entry.security_id,entry.period);
         if(sequence!==state.detailSequence||!drawer.open)return;
+        renderCalculation(entry,kind,id);
+      }
+    } catch(error){if(sequence===state.detailSequence)drawer.querySelector('#dd-detail-error').textContent='详情读取失败，关闭后可重试。'+friendly(error);}
+  }
+  function renderCalculation(entry,kind,id){
+    if(!entry)return;
         const computed=modelFor(entry.security_id)?.single_rows?.find(r=>r.period===entry.period);
         entry.row={...state.bundle.stocks.find(s=>s.security_id===entry.security_id),period:entry.period,cells:computed?.cells||Object.fromEntries(metrics.slice(0,6).map(([key])=>[key,{value:null,reason:key==='roe'?'待补单季值':'待重算'}]))};
         state.detail={kind,id,item:entry.row};
         const metric=metrics.find(m=>m[0]===entry.metric),cell=entry.row.cells[entry.metric];
         drawerShell(entry.row.name+' · '+metric[1],entry.row.period+' · 单季度',`<strong>${formatted(cell.value,metric[2])}</strong><span>${metric[2]==='CNY'?'亿元':unit(metric[2])}</span>`,facts([['计算状态',escape(cell.reason||'已计算')],['当前输入',escape(JSON.stringify(cell.source||{}))],['前期输入',escape(JSON.stringify(cell.minus_source||{}))],['计算规则',escape(modelFor(entry.row.security_id)?.calculation_version||'未记录')],['发布采用',publishedFor(entry.row.security_id,'financial')]]));
-      }
-    } catch(error){if(sequence===state.detailSequence)drawer.querySelector('#dd-detail-error').textContent='详情读取失败，关闭后可重试。'+friendly(error);}
   }
   function renderFinancialDetail() {
     const d=state.detail,r=d.item,metric=metrics.find(m=>m[0]===r.metric_code);
@@ -358,7 +421,7 @@
       const result=await api(d.kind==='financial'?'/financial/save':d.kind==='dividend'?'/dividend/save':'/dividend/annual',body);
       if(sequence!==state.detailSequence||!state.loggedIn)return;
       const originalId=r.id;
-      state.form=null;state.calculationRequested?.delete(r.security_id);
+      state.form=null;pageCache.clear();navigationCache.clear();state.calculationRequested?.delete(r.security_id);
       const refreshed=await load(true);
       if(!refreshed){
         message('核实结果已保存，页面刷新失败。当前仍是保存前数据，请刷新查看。',true);
@@ -450,7 +513,7 @@
     if(b.dataset.ddTab){state.tab=b.dataset.ddTab;closeDrawer();modal.close();load();}
     else if(b.dataset.ddView){state.views[state.tab]=b.dataset.ddView;load();}
     else if(b.hasAttribute('data-dd-reset')){state.filters[state.tab]=state.tab==='market'?marketRange():{};state.pages[state.tab+':'+selectedView()]=0;load();}
-    else if(b.hasAttribute('data-dd-refresh')){state.calculationRequested=new Set();load();}
+    else if(b.hasAttribute('data-dd-refresh')){state.calculationRequested=new Set();load(false,true);}
     else if(b.dataset.ddPageStep){const key=state.tab+':'+selectedView();state.pages[key]=(state.pages[key]||0)+Number(b.dataset.ddPageStep);load();}
     else if(b.dataset.ddOpen){const [kind,...id]=b.dataset.ddOpen.split(':');openRecord(kind,id.join(':'));}
     else if(b.dataset.ddSourceObject)openSourceObject(b.dataset.ddSourceObject);
@@ -481,17 +544,20 @@
     else if(b.dataset.ddRelated)related(b.dataset.ddRelated);
     else if(b.hasAttribute('data-dd-copy')){const text=modal.querySelector('#dd-error-copy');try{await navigator.clipboard.writeText(text.value);b.textContent='已复制';}catch(_){text.hidden=false;text.select();b.textContent='请选中下方文字复制';}}
   });
-  function signedIn(){state.loggedIn=true;nav.hidden=false;}
+  function signedIn(){if(!state.loggedIn)resetCache();state.loggedIn=true;nav.hidden=false;}
   window.addEventListener('trend-dashboard-authenticated',signedIn);
   window.addEventListener('trend-dashboard-overview',signedIn);
-  window.addEventListener('trend-dashboard-signed-out',()=>{state.loggedIn=false;state.visible=false;state.sequence++;state.detailSequence++;state.bundle=null;state.form=null;root.hidden=true;main.hidden=false;nav.hidden=true;drawer.close();modal.close();});
+  window.addEventListener('trend-dashboard-signed-out',()=>{resetCache();state.loggedIn=false;state.visible=false;state.sequence++;state.detailSequence++;state.bundle=null;state.form=null;root.hidden=true;main.hidden=false;nav.hidden=true;drawer.close();modal.close();});
   auth.getAccessToken().then(token=>{if(token)signedIn();}).catch(()=>{});
+  document.addEventListener('visibilitychange',()=>{
+    if(!document.hidden&&state.loggedIn&&state.visible&&!state.loading&&!state.busy&&!state.form&&!drawer.open&&!modal.open)load(true);
+  });
   setInterval(async()=>{
     if(state.loading||!state.loggedIn||!state.visible||document.hidden||state.busy||state.form||drawer.open)return;
     if(modal.open&&sourceContext?.kind!=='overview')return;
     const context=sourceContext;
     if(context&&modal.open){context.top=modal.querySelector('.su-modal-body').scrollTop;context.expanded=[...modal.querySelectorAll('details[open][data-dd-history]')].map(d=>d.dataset.ddHistory);}
     await load(true);
-    if(context&&sourceContext===context&&modal.open)openSourceObject(context.key,true);
+    if(state.lastReadChanged&&context&&sourceContext===context&&modal.open)openSourceObject(context.key,true);
   },10000);
 })();

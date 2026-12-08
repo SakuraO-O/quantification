@@ -13,7 +13,7 @@ const secret = process.env.SUPABASE_SECRET_KEY;
 assert(secret, 'Missing production server key');
 assert.equal(config.supabaseUrl, process.env.SUPABASE_URL?.replace(/\/$/, ''));
 const revision = process.env.GITHUB_SHA || 'acceptance';
-for (const file of ['dashboard_auth.js', 'dashboard_quarterly.js', 'dashboard_runtime.js', 'dashboard_review.js', 'dashboard_review.css']) {
+for (const file of ['dashboard_auth.js', 'dashboard_quarterly.js', 'dashboard_runtime.js', 'dashboard_review.js', 'dashboard_cache.js', 'dashboard_review.css']) {
   const response = await fetch(`${pageUrl}${file}?verify=${revision}`, {signal:AbortSignal.timeout(30000)});
   assert(response.ok, `Deployed asset unavailable: ${file}`);
   const digest = value => createHash('sha256').update(value).digest('hex');
@@ -148,7 +148,7 @@ try {
     if(tab==='financial'){
       const item=page.locator('[data-dd-open^="financial:"]').first();
       if(await item.count()){
-        const detailReply=page.waitForResponse(r => r.request().method()==='GET' && new URL(r.url()).pathname.includes('/financial/detail/'),{timeout:90000});
+        const detailReply=page.waitForResponse(r => r.request().method()==='GET' && (new URL(r.url()).pathname.includes('/financial/detail/')||(new URL(r.url()).pathname.endsWith('/quarterly-review/data/detail')&&new URL(r.url()).searchParams.get('kind')==='financial')),{timeout:90000});
         await item.click();assert.equal((await detailReply).status(),200,'Maintenance financial detail failed');
         await expect(page.locator('#financial-detail')).toContainText('版本记录',{timeout:30000});
         await page.locator('#financial-detail [data-dd-close]').click();
@@ -174,7 +174,7 @@ try {
     const data=await response.json();assert.equal(data.page_size,50);assert(data[slot].length<=(tab==='financial'&&view==='quarter'?700:50));
     pagedViews.push({tab,view,ms:Date.now()-started,total:data.total,items:data[slot].length});
     if(tab==='dividend'&&data.annual.length) {
-      const detail=page.waitForResponse(r=>r.request().method()==='GET'&&new URL(r.url()).pathname.endsWith('/quarterly-review/data/annual-detail'),{timeout:30000});
+      const detail=page.waitForResponse(r=>r.request().method()==='GET'&&(new URL(r.url()).pathname.endsWith('/quarterly-review/data/annual-detail')||(new URL(r.url()).pathname.endsWith('/quarterly-review/data/detail')&&new URL(r.url()).searchParams.get('kind')==='annual')),{timeout:30000});
       await page.locator('[data-dd-open^="annual:"]').first().click();assert.equal((await detail).status(),200);
       await expect(page.locator('#financial-detail')).toContainText('年报利润事实版本',{timeout:30000});await page.locator('#financial-detail [data-dd-close]').click();
     }

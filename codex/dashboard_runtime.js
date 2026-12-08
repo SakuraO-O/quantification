@@ -853,7 +853,8 @@
     const key = auth.publishableKey();
     if (!token || !key) throw new Error("unauthorized");
     runtimeState.token = token;
-    const response = await fetch(runtimeState.apiBase + path, {
+    const url=new URL(runtimeState.apiBase+path);if(injected.queryRegion)url.searchParams.set('forceFunctionRegion',injected.queryRegion);
+    const response = await fetch(url.toString(), {
       headers: {Authorization: `Bearer ${token}`, apikey: key, Accept: "application/json"}
     });
     const body = await response.json().catch(() => ({}));
@@ -1374,15 +1375,18 @@
   });
   bindResearchTooltips();
   setInterval(async () => {
-    if (runtimeState.source !== "api" || document.hidden) return;
+    if (runtimeState.source !== "api" || document.hidden || document.querySelector("main")?.hidden) return;
     const version = runtimeState.version, token = runtimeState.token, generation = publicationGeneration, request = ++publicationRequest;
     const stillCurrent = () => runtimeState.source === "api" && runtimeState.version === version && runtimeState.token === token && publicationGeneration === generation && publicationRequest === request;
     try {
       const status = await apiFetch(`/data-status?version=${encodeURIComponent(version || "")}`);
-      if (stillCurrent()) renderPublicationStatus(status);
+      if (stillCurrent()) {
+        if((status.review?.revision??null)!==runtimeState.reviewRevision||(status.runtime?.current_version_id&&status.runtime.current_version_id!==runtimeState.version))await loadOverview();
+        else renderPublicationStatus(status);
+      }
     } catch (_) {
       if (stillCurrent() && publicationPacket) renderPublicationStatus(publicationPacket, true);
     }
-  }, 60000);
+  }, 15000);
   boot();
 })();

@@ -47,6 +47,7 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run test:database
+      - run: node --test tests/query_cache.test.mjs
       - name: Run isolated browser acceptance
         env:
           PLAYWRIGHT_USE_BUNDLED_CHROMIUM: "1"
@@ -54,7 +55,7 @@ jobs:
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
-      - run: deno test --no-lock --node-modules-dir=none --allow-env supabase/functions/dashboard-api/index_test.ts supabase/functions/quarterly-review/index_test.ts supabase/functions/portfolio-config/index_test.ts
+      - run: deno test --no-lock --node-modules-dir=none --allow-env supabase/functions/dashboard-api/index_test.ts supabase/functions/quarterly-review/index_test.ts supabase/functions/portfolio-config/index_test.ts supabase/functions/_shared/performance_test.ts
 
   production-acceptance:
     if: github.event_name == 'workflow_dispatch' && inputs.verify_production
@@ -73,3 +74,29 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
         run: node scripts/verify_dashboard_production.mjs
+
+  postgres-concurrency:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17.6
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: observer_performance_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check real concurrent worker and input transactions
+        env:
+          PERFORMANCE_TEST_DSN: postgresql://postgres:postgres@localhost:5432/observer_performance_test
+        run: python scripts/check_performance_concurrency.py
