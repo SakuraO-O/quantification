@@ -276,7 +276,7 @@ trend-v2.3.0为本轮开始前已发布的计算基线；本轮股票区间涨�
 
 新Worker默认使用`data_detail_inputs_v2/data_store_result_v2`，`DATA_DETAILS_WRITE_MODE=v1`仅供过渡回退。迁移旧结果可逐证券执行`python -m codex.trend_observer.cli data-project --symbol sh600900`；仅在原结果仍匹配当前输入时初始化，不抓取来源、不排队、不发布。失败保持待重算，沿既有计算流程处理。开启页面缓存前，检查目标证券的`data_revisions`中ready、输入修订、结果代次和计算规则。未知或不匹配不可标为当前。
 
-`dashboard_config.js`的`dataCacheEnabled`默认false，完成读写协议及失效验证后才能随Pages发布开启。缓存上限8页/16MB，导航快照独立限制2份；退出清理。命中先显示上次确认数据并复核版本；visible_ms与confirmed_ms分别记录在浏览器`__trendDataPerformance`，不得把缓存显示时间当服务器最新数据确认时间。
+`dashboard_config.js`的`dataCacheEnabled`在读写协议、14只股票初始化及失效验证通过后设为true；设为false可回退。缓存上限8页/16MB，导航快照独立限制2份；退出清理。命中先显示上次确认数据并复核版本；visible_ms与confirmed_ms分别记录在浏览器`__trendDataPerformance`，不得把缓存显示时间当服务器最新数据确认时间。
 
 Edge响应包含X-Request-ID、Server-Timing和X-Query-Count；db计时及计数表示数据库HTTP请求，不是数据库函数内部每条语句的计数，序列化另记。区域A/B可在授权的小样本读取中使用官方forceFunctionRegion参数；未经实测保持默认区域，不搬库。
 

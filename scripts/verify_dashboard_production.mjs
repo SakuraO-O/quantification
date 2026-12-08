@@ -13,7 +13,7 @@ const secret = process.env.SUPABASE_SECRET_KEY;
 assert(secret, 'Missing production server key');
 assert.equal(config.supabaseUrl, process.env.SUPABASE_URL?.replace(/\/$/, ''));
 const revision = process.env.GITHUB_SHA || 'acceptance';
-for (const file of ['dashboard_auth.js', 'dashboard_quarterly.js', 'dashboard_runtime.js', 'dashboard_review.js', 'dashboard_cache.js', 'dashboard_review.css']) {
+for (const file of ['dashboard_config.js', 'dashboard_auth.js', 'dashboard_quarterly.js', 'dashboard_runtime.js', 'dashboard_review.js', 'dashboard_cache.js', 'dashboard_review.css']) {
   const response = await fetch(`${pageUrl}${file}?verify=${revision}`, {signal:AbortSignal.timeout(30000)});
   assert(response.ok, `Deployed asset unavailable: ${file}`);
   const digest = value => createHash('sha256').update(value).digest('hex');
@@ -128,7 +128,7 @@ try {
   if(bundleReply.status()!==200){const body=await bundleReply.json();assert.fail(`Data maintenance page failed (${bundleReply.status()}: ${body.error||'unknown'})`);}
   const bundleReadMs=Date.now()-bundleStarted;
   const firstPage=await bundleReply.json();
-  assert.equal(firstPage.page_size,50);assert.equal(firstPage.page,0);
+  assert.equal(firstPage.read_schema_version,2);assert.equal(firstPage.page_size,50);assert.equal(firstPage.page,0);
   assert((firstPage.financial||[]).length<=300,'Financial page transported more than fifty six-metric rows');
   assert(Buffer.byteLength(JSON.stringify(firstPage))<750000,'Financial page unexpectedly large');
   assert(bundleReadMs<30000,'Financial first page exceeded 30s');
@@ -141,7 +141,7 @@ try {
   }
   await expect(page.locator('#financial-prototype')).toBeVisible();
   for (const tab of ['financial','dividend','market','sources']) {
-    const tabReply=page.waitForResponse(r => r.request().method()==='GET' && new URL(r.url()).pathname.endsWith('/quarterly-review/data/'+(tab==='market'?'market':'page'))&&(tab==='market'||new URL(r.url()).searchParams.get('tab')===tab),{timeout:30000});
+    const tabReply=page.waitForResponse(r => r.request().method()==='GET' && ((new URL(r.url()).pathname.endsWith('/quarterly-review/data/'+(tab==='market'?'market':'page'))&&(tab==='market'||new URL(r.url()).searchParams.get('tab')===tab))||(config.dataCacheEnabled&&new URL(r.url()).pathname.endsWith('/quarterly-review/data/revisions'))),{timeout:30000});
     await page.locator(`[data-dd-tab="${tab}"]`).click();
     assert.equal((await tabReply).status(),200,'Maintenance '+tab+' request failed');
     await expect(page.locator('#dd-table th').first()).toBeVisible();
@@ -165,7 +165,7 @@ try {
   const pagedViews=[];
   for(const [tab,view,slot] of [['financial','quarter','financial'],['financial','metric','financial'],['dividend','years','annual'],['sources','records','sources']]) {
     if(await page.locator(`[data-dd-tab="${tab}"]`).getAttribute('aria-current')!=='page') {
-      const tabReady=page.waitForResponse(r=>r.request().method()==='GET'&&new URL(r.url()).pathname.endsWith('/quarterly-review/data/page')&&new URL(r.url()).searchParams.get('tab')===tab,{timeout:30000});
+      const tabReady=page.waitForResponse(r=>r.request().method()==='GET'&&((new URL(r.url()).pathname.endsWith('/quarterly-review/data/page')&&new URL(r.url()).searchParams.get('tab')===tab)||(config.dataCacheEnabled&&new URL(r.url()).pathname.endsWith('/quarterly-review/data/revisions'))),{timeout:30000});
       await page.locator(`[data-dd-tab="${tab}"]`).click();assert.equal((await tabReady).status(),200);
     }
     const started=Date.now();
@@ -184,6 +184,19 @@ try {
       await expect(page.locator('#sources-detail')).toContainText('内容指纹',{timeout:30000});await page.locator('#sources-detail [data-dd-source-close]').first().click();
     }
   }
+  let cacheAcceptance=null;
+  if(config.dataCacheEnabled){
+    await page.locator('[data-dd-tab="financial"]').click();await expect(page.locator('#dd-message')).toBeHidden();
+    await page.locator('[data-dd-view="quarter"]').click();await expect(page.locator('#dd-message')).toBeHidden();
+    await page.locator('[data-dd-view="quarter"]').click();await expect(page.locator('#dd-message')).toBeHidden();
+    cacheAcceptance=await page.evaluate(()=>window.__trendDataPerformance.at(-1));
+    assert.equal(cacheAcceptance.cache,true,'Repeated unchanged quarter page did not use the session cache');
+    assert(cacheAcceptance.visible_ms<100,'Cached page render exceeded 100ms');
+    await page.route('**/quarterly-review/data/revisions*',route=>route.abort('failed'));
+    await page.locator('[data-dd-view="quarter"]').click();await expect(page.locator('#dd-message')).toContainText('当前状态暂未知');
+    await page.unroute('**/quarterly-review/data/revisions*');
+    await page.locator('[data-dd-view="quarter"]').click();await expect(page.locator('#dd-message')).toBeHidden();
+  }
   await page.locator('[data-dd-page="dashboard"]').click();
   assert.deepEqual(errors, []);
   const result = await page.evaluate(() => ({
@@ -191,7 +204,7 @@ try {
     five_year_rows:window.__trendDashboardRuntime.histories.get('sh600938').history.length,
     status:document.querySelector('#dashboard-publication-status').textContent
   }));
-  console.log(JSON.stringify({production_acceptance:'passed',data_first_page_ms:bundleReadMs,data_page_bytes:Buffer.byteLength(JSON.stringify(firstPage)),data_report_rows:firstPage.total,paged_views:pagedViews,...result,review_counts:{pending_facts:overview.review.pending_facts,pending_years:overview.review.pending_years}}));
+  console.log(JSON.stringify({production_acceptance:'passed',cache_acceptance:cacheAcceptance,data_first_page_ms:bundleReadMs,data_page_bytes:Buffer.byteLength(JSON.stringify(firstPage)),data_report_rows:firstPage.total,paged_views:pagedViews,...result,review_counts:{pending_facts:overview.review.pending_facts,pending_years:overview.review.pending_years}}));
 } finally {
   if (browser) await browser.close();
   const response = await fetch(config.supabaseUrl+'/auth/v1/logout?scope=local', {
