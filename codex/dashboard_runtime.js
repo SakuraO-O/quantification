@@ -1374,10 +1374,8 @@
     setSourceStatus("mock", "已退出 · 本地 Mock");
   });
   bindResearchTooltips();
-  let publicationCheckActive=false;
   async function checkPublication(resuming=false) {
-    if (publicationCheckActive || runtimeState.source !== "api" || document.hidden || document.querySelector("main")?.hidden) return;
-    publicationCheckActive=true;
+    if (runtimeState.source !== "api" || document.hidden || document.querySelector("main")?.hidden) return;
     if(resuming&&publicationPacket)renderPublicationStatus(publicationPacket,true);
     const version = runtimeState.version, token = runtimeState.token, generation = publicationGeneration, request = ++publicationRequest;
     const stillCurrent = () => !document.hidden && !document.querySelector("main")?.hidden && runtimeState.source === "api" && runtimeState.version === version && runtimeState.token === token && publicationGeneration === generation && publicationRequest === request;
@@ -1389,7 +1387,7 @@
       }
     } catch (_) {
       if (stillCurrent() && publicationPacket) renderPublicationStatus(publicationPacket, true);
-    } finally {publicationCheckActive=false;}
+    }
   }
   setInterval(()=>checkPublication(),15000);
   window.addEventListener('trend-dashboard-main-visible',()=>checkPublication(true));
