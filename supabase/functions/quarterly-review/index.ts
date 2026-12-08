@@ -1,5 +1,5 @@
 import {traceFor} from '../_shared/performance.ts';
-import {dataOptions, dataPage, dataRecordDetail, dataBundle, sourceDetail, sourceAction, marketRecords, requestCalculation} from './data.ts';
+import {dataRevisions, dataDetail, dataOptions, dataPage, dataRecordDetail, dataBundle, sourceDetail, sourceAction, marketRecords, requestCalculation} from './data.ts';
 import { authorizedClients, corsHeaders } from '../_shared/supabase.ts';
 import {financialRecords, financialFilters, financialDetail, FinancialQueryError} from './financial.ts';
 import { safeJob, safeSummary } from '../_shared/review.ts';
@@ -75,6 +75,8 @@ Deno.serve(async request => {
   const path = url.pathname.replace(/^.*quarterly-review/,'') || '/summary';
   try {
     if (request.method === 'GET') {
+      if (path === '/data/revisions') return json(request,await dataRevisions(admin,url));
+      if (path === '/data/detail') {const detail=await dataDetail(admin,url);return json(request,detail||{error:'financial_record_missing'},detail?200:404);}
       if (path === '/data/options') return json(request, await dataOptions(admin));
       if (path === '/data/page' || path === '/data/navigation') return json(request,await dataPage(admin,url,path.endsWith('/navigation')));
       if (['/data/dividend','/data/annual-detail','/data/source-record','/data/context'].includes(path)) return json(request,await dataRecordDetail(admin,url,path.slice('/data/'.length)));

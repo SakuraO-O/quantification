@@ -17,16 +17,21 @@ from .supabase_store import SupabaseStore
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="趋势观察台数据管道。")
-    parser.add_argument("command", choices=("data-drain", "begin-batch", "retry-morning-publication", "sync-security-metadata", "bootstrap", "sync-market", "sync-valuation", "sync-fundamentals", "rebuild-gem100", "rebuild-manual-index", "publish-dashboard", "review-publish", "dispatch-feishu"))
+    parser.add_argument("command", choices=("data-project", "data-drain", "begin-batch", "retry-morning-publication", "sync-security-metadata", "bootstrap", "sync-market", "sync-valuation", "sync-fundamentals", "rebuild-gem100", "rebuild-manual-index", "publish-dashboard", "review-publish", "dispatch-feishu"))
     parser.add_argument("--data-job")
     parser.add_argument("--review-job")
     parser.add_argument("--review-attempt", type=int)
     parser.add_argument("--phase", choices=("morning", "evening", "manual"), default="manual")
-    parser.add_argument("--symbol", choices=("sz399006", "980092", "hkHSTECH", "hkHSI"), help="rebuild-manual-index 时指定手动 PE 指数。")
+    parser.add_argument("--symbol", help="data-project指定单只股票；rebuild-manual-index指定手动PE指数。")
     parser.add_argument("--market", choices=("CN", "HK", "US"), help="sync-market 时仅同步指定市场。")
     parser.add_argument("--force", action="store_true", help="忽略当日水位并进行重叠补抓。")
     parser.add_argument("--trigger", default="schedule", choices=("schedule", "manual", "retry"), help="任务触发方式。")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.command == "rebuild-manual-index" and args.symbol not in ("sz399006", "980092", "hkHSTECH", "hkHSI"):
+        parser.error("rebuild-manual-index须指定受支持的手动PE指数")
+    if args.command == "data-project" and not any(a['symbol'] == args.symbol and a['asset_type'] == '股票' for a in active_assets()):
+        parser.error("data-project须指定单只有效股票--symbol")
+    return args
 
 
 def require_store() -> SupabaseStore:
@@ -68,6 +73,15 @@ def main(argv=None):
         if args.command == "data-drain":
             from .data_details import drain_jobs
             drain_jobs(store, args.data_job)
+        elif args.command == "data-project":
+            from .assets import security_id
+            from .data_details import project_saved_model
+            asset = next((a for a in active_assets() if a["symbol"] == args.symbol and a["asset_type"] == "股票"), None)
+            if asset is None:
+                raise RuntimeError("data-project须指定单只有效股票--symbol")
+            if not project_saved_model(store, security_id(asset)):
+                raise RuntimeError("已有结果与当前输入不匹配，未初始化；请沿既有计算流程处理")
+            print("已按匹配输入初始化单只股票的读取模型")
         elif args.command == "begin-batch":
             tasks_by_phase = {
                 "morning": ["sync-market:CN", "sync-market:HK", "sync-market:US", "sync-valuation:HK", "sync-valuation:US", "sync-fundamentals:all"],

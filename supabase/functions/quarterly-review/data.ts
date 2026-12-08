@@ -3,6 +3,7 @@ import {FinancialQueryError, financialMetrics} from './financial.ts';
 type Admin = ReturnType<typeof supabaseClients>['admin'];
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const categories = ['financial', 'dividend', 'market'];
+const decimalText=(value:any)=>String(value??'').trim().replace(/^\+/, '').replace(/^(-?)0+(?=\d)/,'$1').replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,'').replace(/^-0$/,'0');
 const stable = (value: any): string => JSON.stringify(value && typeof value === 'object'
   ? Array.isArray(value) ? value.map(v => JSON.parse(stable(v)))
     : Object.fromEntries(Object.keys(value).sort().map(k => [k,JSON.parse(stable(value[k]))]))
@@ -134,7 +135,7 @@ export async function marketRecords(admin: Admin, url: URL) {
   const start = p.get('start'), end = p.get('end');
   if ((security && !uuid.test(security)) || !/^\d+$/.test(page) || Number(page)>1000000
     || !validDate(start) || !validDate(end) || (start && end && start>end)) throw new FinancialQueryError('invalid_market_query');
-  const result = await admin.rpc('data_market_records',{p_security:security || null,p_start:start || null,p_end:end || null,p_page:Number(page),p_source:p.get('source') || null});
+  const result = await admin.rpc(Deno.env.get('DATA_DETAILS_READ_MODE')==='v1'?'data_market_records':'data_market_records_v2',{p_security:security || null,p_start:start || null,p_end:end || null,p_page:Number(page),p_source:p.get('source') || null});
   if (result.error) throw new Error('data_market_failed');
   return result.data;
 }
@@ -154,7 +155,7 @@ function validateModels(models: any[], financial: any[], sources: any[], hashes:
       const row = factsById.get(source.fact_id);
       const document = sourcesById.get(row?.source_document_id);
       return Boolean(row?.is_current && row.verification_status === 'verified' && row.version === source.fact_version
-        && String(row.value) === String(source.value) && row.unit === source.unit
+        && decimalText(row.value) === decimalText(source.value) && row.unit === source.unit
         && (row.revision_basis || null) === (source.revision_basis || null)
         && row.source_document_id === source.document_id && (row.content_hash || null) === (source.document_hash || null)
         && (!source.period_proof || (document?.associated_data || []).some((proof: any) => stable(proof) === stable(source.period_proof))));
@@ -163,7 +164,7 @@ function validateModels(models: any[], financial: any[], sources: any[], hashes:
       cells: Object.fromEntries(Object.entries(row.cells).map(([key,value]) => {
         const cell = value as Record<string,any>;
         const current = Boolean(cell.source && matches(cell.source) && (!cell.minus_source || matches(cell.minus_source)));
-        if (model.input_hashes?.financial !== actual.financial && !current) {
+        if (!(model.valid ? model.valid.financial : Boolean(model.input_hashes?.financial && model.input_hashes.financial === actual.financial)) && !current) {
           let reason = key === 'roe' ? cell.reason || '待补单季值' : '待重算';
           for (const input of cell.inputs || []) {
             const candidates = (factsByInput.get([model.security_id,input.period,input.metric].join(':')) || []).filter(f => input.period_types ? input.period_types.includes(f.period_type) : f.period_type !== 'single_quarter');
@@ -175,7 +176,7 @@ function validateModels(models: any[], financial: any[], sources: any[], hashes:
         }
         return [key,{...cell,current}];
       }))}));
-    return {...model, valid: Object.fromEntries(['financial','amount','payout','market'].map(key => [key, Boolean(model.input_hashes?.[key] && model.input_hashes[key] === actual[key])]))};
+    return {...model, valid: Object.fromEntries(['financial','amount','payout','market'].map(key => [key, model.valid ? Boolean(model.valid[key]) : Boolean(model.input_hashes?.[key] && model.input_hashes[key] === actual[key])]))};
   });
 }
 
@@ -201,6 +202,7 @@ const safeSource = (source: any) => ({...source,request_params:Object.fromEntrie
 export async function dataOptions(admin: Admin) {return required(await admin.rpc('data_detail_options'));}
 export async function pageModels(admin: Admin, keys: any[]) {
   if (!keys.length)return [];
+  if(Deno.env.get('DATA_DETAILS_READ_MODE')!=='v1')return decodeModels(required(await admin.rpc('data_page_models_v2',{p_keys:keys})),keys);
   const data=required(await admin.rpc('data_page_models',{p_keys:keys}));
   const stocks=[...new Set(keys.map(k=>k.security_id))].map(security_id=>({security_id}));
   const hashes=await objectHashes(admin,stocks);
@@ -211,6 +213,14 @@ export async function dataPage(admin: Admin,url: URL,navigation=false) {
   if(navigation) {
     if(tab!=='financial')throw new FinancialQueryError('invalid_data_query');
     return required(await admin.rpc('data_financial_page',{p_filters:f,p_page:page,p_navigation:true}));
+  }
+  if(Deno.env.get('DATA_DETAILS_READ_MODE')!=='v1') {
+    const result=required(await admin.rpc('data_read_page_packet',{p_tab:tab,p_filters:f,p_page:page}));
+    const {items,model_packet,...meta}=result;
+    const keys=items.map((r:any)=>({security_id:r.security_id,period:r.report_period||r.fiscal_year+'-12-31'}));
+    const out:any={...meta,financial:[],dividends:[],annual:[],sources:[],overview:[],models:decodeModels(model_packet,keys)};
+    out[tab==='financial'?'financial':tab==='dividend'?(view==='years'?'annual':'dividends'):view==='overview'?'overview':'sources']=items;
+    return out;
   }
   let result:any;
   if(tab==='financial')result=required(await admin.rpc('data_financial_page',{p_filters:f,p_page:page}));
@@ -282,4 +292,34 @@ export async function dataRecordDetail(admin:Admin,url:URL,kind:string) {
 }
 async function detailSources(admin:Admin,security:string,period:string) {
   return complete(offset=>admin.from('source_documents').select('source_document_id,title,source,document_type,report_period,document_url,content_hash,fetched_at,normalized_facts,evidence_scope').eq('security_id',security).eq('report_period',period).order('fetched_at',{ascending:false}).order('source_document_id').range(offset,offset+499));
+}
+
+function decodeModels(packet:any,keys:any[]) {
+  if(!packet)return [];
+  const models=packet.models||[];
+  for(const key of keys) {
+    let model=models.find((m:any)=>m.security_id===key.security_id);
+    if(!model){model={security_id:key.security_id,single_rows:[],annual_rows:[],valid:{financial:false,amount:false,payout:false,market:false}};models.push(model);}
+    if(model.single_rows.some((r:any)=>r.period===key.period))continue;
+    const q=Number(key.period.slice(5,7))/3,year=key.period.slice(0,4);
+    const cells=Object.fromEntries(financialMetrics.slice(0,6).map(metric=>[metric,{value:null,reason:metric==='roe'?'待补单季值':'待重算',inputs:metric==='roe'?[]:[
+      {period:key.period,metric,period_types:[metric==='asset_liability_ratio'?'quarter_end':q===4?'annual':'year_to_date'],missing_reason:'本期缺失',unverified_reason:'待核实'},
+      ...(q>1&&['revenue','net_profit','deducted_net_profit','operating_cashflow'].includes(metric)?[{period:year+'-'+['03-31','06-30','09-30'][q-2],metric,period_types:['year_to_date'],missing_reason:'缺前值',unverified_reason:'前期待核实'}]:[])]}]));
+    model.single_rows.push({period:key.period,cells});
+  }
+  return validateModels(models,packet.financial||[],packet.sources||[],{});
+}
+export async function dataRevisions(admin:Admin,url:URL) {
+  const ids=(url.searchParams.get('securities')||'').split(',').filter(Boolean);
+  if(ids.length>50||ids.some(id=>!uuid.test(id)))throw new FinancialQueryError('invalid_data_query');
+  return required(await admin.rpc('data_revisions_packet',{p_securities:ids.length?ids:null}));
+}
+export async function dataDetail(admin:Admin,url:URL) {
+  const p=url.searchParams,kind=p.get('kind')||'',id=p.get('id'),sid=p.get('security_id'),period=p.get('period');
+  if(!['financial','dividend','annual','context'].includes(kind)||(['financial','dividend'].includes(kind)?!id||!uuid.test(id):!sid||!uuid.test(sid)||!period||!/^\d{4}-\d{2}-\d{2}$/.test(period)||!Number.isFinite(Date.parse(period))||new Date(period).toISOString().slice(0,10)!==period))throw new FinancialQueryError('invalid_data_query');
+  const navigation=p.get('navigation')==='true'?pageQuery(url).filters:null;
+  const result=required(await admin.rpc('data_read_detail',{p_kind:kind,p_id:id||null,p_security:sid||null,p_period:period||null,p_navigation:navigation}));
+  if(!result)return null;
+  const {model_packet,...detail}=result;const r=detail.item;
+  return {...detail,models:decodeModels(model_packet,[{security_id:r.security_id,period:r.report_period||r.fiscal_year+'-12-31'}])};
 }

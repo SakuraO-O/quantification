@@ -74,7 +74,7 @@ class DataDetailsTest(unittest.TestCase):
 
     def test_calculation_uses_atomic_inputs_and_rejects_changed_snapshot(self):
         store = Mock()
-        inputs = dict(input_hash="before", facts=[], events=[], documents=[], reviews=[], prices=[], signals=[])
+        inputs = dict(input_hash="before", input_revisions={"financial":1,"amount":1,"payout":1,"market":1}, facts=[], events=[], documents=[], reviews=[], prices=[], signals=[])
         store.rpc.side_effect = [inputs, False]
         with self.assertRaisesRegex(RuntimeError,"输入发生变化"):
             refresh_model(store,"sid")
@@ -161,3 +161,21 @@ class DataDetailsTest(unittest.TestCase):
         self.assertEqual([s["data_type"] for s in store.snapshots],["market_daily"])
         self.assertTrue(all(r["raw_close_source_record_id"] == "old-id" for r in store.saved_market))
         self.assertTrue(all(r["volume_unit"] is None for r in store.saved_market))
+
+
+class SavedProjectionTest(unittest.TestCase):
+    def test_single_saved_result_can_be_initialized_without_source_fetch_or_recalculation(self):
+        from codex.trend_observer.data_details import project_saved_model
+        store = Mock();store.rpc.side_effect=[{'input_hash':'same','input_revisions':{'financial':1}},True]
+        store.select.return_value=[{'input_hash':'same','payload':{'single_rows':[]},'calculation_version':'existing'}]
+        self.assertTrue(project_saved_model(store,'sid'))
+        self.assertEqual(store.rpc.call_args.args[0],'data_store_result_v2')
+        self.assertEqual(store.rpc.call_args.args[1]['p_version'],'existing')
+        store=Mock();store.rpc.return_value={'input_hash':'new','input_revisions':{}}
+        store.select.return_value=[{'input_hash':'old'}]
+        self.assertFalse(project_saved_model(store,'sid'));self.assertEqual(store.rpc.call_count,1)
+
+    def test_projection_cli_accepts_only_one_valid_stock(self):
+        from codex.trend_observer.cli import parse_args
+        self.assertEqual(parse_args(['data-project','--symbol','sh600900']).symbol,'sh600900')
+        with self.assertRaises(SystemExit):parse_args(['data-project'])

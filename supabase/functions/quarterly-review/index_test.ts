@@ -3,8 +3,9 @@ import {applyReviewInvalidations} from '../_shared/review.ts';
 
 let handler: (request:Request)=>Promise<Response>;
 const oldServe=Deno.serve,oldFetch=globalThis.fetch;
-const names=['SUPABASE_URL','SUPABASE_PUBLISHABLE_KEYS','SUPABASE_SECRET_KEYS','REVIEW_GITHUB_TOKEN','REVIEW_GITHUB_REPOSITORY'];
+const names=['DATA_DETAILS_READ_MODE','SUPABASE_URL','SUPABASE_PUBLISHABLE_KEYS','SUPABASE_SECRET_KEYS','REVIEW_GITHUB_TOKEN','REVIEW_GITHUB_REPOSITORY'];
 const oldEnv=names.map(n=>Deno.env.get(n));
+Deno.env.set('DATA_DETAILS_READ_MODE','v1');
 Deno.env.set('SUPABASE_URL','https://review-test.invalid');
 Deno.env.set('SUPABASE_PUBLISHABLE_KEYS',JSON.stringify({default:'sb_publishable_test'}));
 Deno.env.set('SUPABASE_SECRET_KEYS',JSON.stringify({default:'sb_secret_test'}));
@@ -333,6 +334,24 @@ Deno.test('quarter pages hydrate only selected objects and preserve ordered inva
  assertEquals(calls.find(c=>c.url.pathname.endsWith('/data_page_models'))!.body.p_keys,[{security_id:sid,period:'2026-06-30'}]);
  assertEquals(calls.filter(c=>c.url.pathname.endsWith('/data_hashes')).length,1);
 });
+Deno.test('v2 financial page is one RPC with no live hashes, full-history reads or extra model requests',async()=>{
+ reset();Deno.env.set('DATA_DETAILS_READ_MODE','v2');dataRpc.data_read_page_packet={items:[],model_packet:null,total:0,page:0,page_size:50,read_schema_version:2,revisions:{objects:{}}};
+ const response=await handler(request('/data/page?tab=financial&view=period'));assertEquals(response.status,200);assertEquals(response.headers.get('X-Query-Count'),'1');assertEquals((await response.json()).read_schema_version,2);
+ assertEquals(calls.filter(c=>c.url.pathname.startsWith('/rest/')).map(c=>c.url.pathname),['/rest/v1/rpc/data_read_page_packet']);
+ reset();const invalid=await handler(request('/data/revisions?securities=invalid'));assertEquals(invalid.status,400);await invalid.body?.cancel();assertEquals(calls.length,1);
+ Deno.env.set('DATA_DETAILS_READ_MODE','v1');
+});
+
+Deno.test('v2 keeps an independently valid Decimal cell and rejects a distinct value without Number rounding',async()=>{
+ reset();Deno.env.set('DATA_DETAILS_READ_MODE','v2');const sid='11111111-1111-1111-1111-111111111111';
+ const fact={id:'fact',security_id:sid,report_period:'2025-12-31',metric_code:'net_profit',period_type:'annual',is_current:true,verification_status:'verified',version:2,value:'123.1234567890123400',unit:'CNY',source_document_id:'doc',content_hash:'hash'};
+ const model={security_id:sid,valid:{financial:false,amount:true,payout:false,market:true},single_rows:[{period:'2025-12-31',cells:{net_profit:{value:'123.12345678901234',source:{fact_id:'fact',fact_version:2,value:'123.12345678901234',unit:'CNY',document_id:'doc',document_hash:'hash'}}}}]};
+ const packet=()=>({items:[{security_id:sid,report_period:'2025-12-31'}],total:1,page:0,page_size:50,model_packet:{models:[structuredClone(model)],financial:[fact],sources:[]},read_schema_version:2,revisions:{objects:{}}});
+ dataRpc.data_read_page_packet=packet();let response=await handler(request('/data/page?tab=financial&view=quarter'));assertEquals(response.status,200);let result=await response.json();assertEquals(result.models[0].single_rows[0].cells.net_profit.value,'123.12345678901234');
+ fact.value='123.12345678901235';dataRpc.data_read_page_packet=packet();response=await handler(request('/data/page?tab=financial&view=quarter'));result=await response.json();assertEquals(result.models[0].single_rows[0].cells.net_profit.value,null);assertEquals(result.models[0].valid.amount,true);
+ Deno.env.set('DATA_DETAILS_READ_MODE','v1');
+});
+
 Deno.test('restore review test process boundaries',()=>{
   globalThis.fetch=oldFetch;names.forEach((n,i)=>oldEnv[i]===undefined?Deno.env.delete(n):Deno.env.set(n,oldEnv[i]!));
 });

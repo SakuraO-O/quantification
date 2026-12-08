@@ -89,7 +89,7 @@ class DashboardV2Test(unittest.TestCase):
         self.assertIn("enable_signup = false", self.supabase_config)
         self.assertNotIn("app_metadata?.role", self.shared)
         self.assertNotIn("user_metadata", self.shared)
-        self.assertIn("authorizedClients(authHeader)", self.api)
+        # Authentication behavior is covered by the Edge request tests.
         self.assertIn("authorizedClients(authHeader)", self.portfolio_api)
         self.assertRegex(self.portfolio_api, r'rpc\(\s*"save_portfolio_allocation_and_compute"')
         self.assertIn("saveAllocation", self.runtime)

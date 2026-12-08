@@ -6,11 +6,12 @@ import {actualDate, publicationStatus, nextPublication} from "./publication.ts";
 let handler: (request: Request) => Promise<Response>;
 const originalServe = Deno.serve;
 const originalFetch = globalThis.fetch;
-const envNames = ["SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEYS", "SUPABASE_SECRET_KEYS"];
+const envNames = ["DASHBOARD_READ_MODE","SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEYS", "SUPABASE_SECRET_KEYS"];
 const originalEnv = envNames.map(name => Deno.env.get(name));
 Deno.env.set("SUPABASE_URL", "https://edge-test.invalid");
 Deno.env.set("SUPABASE_PUBLISHABLE_KEYS", JSON.stringify({default:"sb_publishable_test"}));
 Deno.env.set("SUPABASE_SECRET_KEYS", JSON.stringify({default:"sb_secret_test"}));
+Deno.env.set("DASHBOARD_READ_MODE","v1");
 Deno.serve = ((callback: typeof handler) => { handler = callback; return {} as Deno.HttpServer; }) as typeof Deno.serve;
 let permissions: string[];
 let calls: URL[];
@@ -18,11 +19,13 @@ let historyFailure: boolean;
 let marketDate: string | null;
 let assetType: string;
 let runtimeFailure = false;
+let authFailure=false;
 let assetExtra: Record<string, unknown> = {};
 let historyOverride: Array<Record<string, unknown>> | null = null;
 
 const rows = Array.from({length:1103}, (_, index) => ({trade_date:`day-${index}`, close:index}));
 function reset() {
+  authFailure=false;
   permissions = ["view_dashboard", "view_fundamentals"];
   calls = [];
   historyFailure = false;
@@ -32,13 +35,15 @@ function reset() {
   assetExtra = {};
   historyOverride = null;
 }
+Deno.env.set("DASHBOARD_READ_MODE","v1");
 reset();
-globalThis.fetch = ((input: RequestInfo | URL) => {
+globalThis.fetch = ((input: RequestInfo | URL, init?:RequestInit) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
   if (url.origin !== "https://edge-test.invalid") throw new Error("Unexpected external request");
   calls.push(url);
   const json = (data: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(data), {status, headers:{"Content-Type":"application/json"}}));
-  if (url.pathname === "/auth/v1/user") return json({id:"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", app_metadata:{role:"viewer", permissions}});
+  if(url.pathname==='/rest/v1/rpc/dashboard_read_packet')return json({version:{dashboard_version_id:'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',payload:{assets:[{symbol:'sh600938',market:'CN',asset_type:assetType,trade_date:marketDate,...assetExtra,quarterly:{years:[2026]}}]}},runtime:runtimeFailure?null:{state:'current'},review:{invalidations:[]},allocation:{rows:[]}});
+  if (url.pathname === "/auth/v1/user") return authFailure?json({message:"expired"},401):json({id:"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", app_metadata:{role:"viewer", permissions}});
   if (url.pathname === "/rest/v1/rpc/review_overview") return json({invalidations:[]});
   if (url.pathname === "/rest/v1/rpc/dashboard_runtime_status") return runtimeFailure ? json({message:"status unavailable"},500) : json({state:"current",current_version_id:"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"});
   if (url.pathname === "/rest/v1/dashboard_publication_checks") return json([{dashboard_version_id:"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}]);
@@ -191,6 +196,19 @@ Deno.test("overview recovers the last successful publication rather than newest 
   assertEquals(check.searchParams.get("status"),"eq.succeeded");assertEquals(check.searchParams.get("order"),"finished_at.desc");
   const version=calls.find(url=>url.pathname.endsWith("dashboard_versions"))!;
   assertEquals(version.searchParams.get("dashboard_version_id"),"eq.bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
+});
+
+Deno.test('v2 dashboard reads one projected packet and exposes bounded request metrics',async()=>{
+ reset();Deno.env.set('DASHBOARD_READ_MODE','v2');
+ const response=await handler(new Request('https://edge-test.invalid/functions/v1/dashboard-api/overview',{headers:{Authorization:'Bearer test'}}));
+ assertEquals(response.status,200);assertEquals(response.headers.get('X-Query-Count'),'1');assert(response.headers.get('Server-Timing')?.includes('db;dur='));await response.body?.cancel();
+ assertEquals(calls.filter(u=>u.pathname.startsWith('/rest/')).map(u=>u.pathname),['/rest/v1/rpc/dashboard_read_packet']);
+ Deno.env.set('DASHBOARD_READ_MODE','v1');
+});
+
+Deno.test('missing and expired sessions are rejected before any projected database query',async()=>{
+ reset();const missing=await handler(new Request('https://edge-test.invalid/functions/v1/dashboard-api/overview'));assertEquals(missing.status,401);await missing.body?.cancel();assertEquals(calls.length,0);
+ authFailure=true;const expired=await handler(request('fundamentals'));assertEquals(expired.status,401);await expired.body?.cancel();assertEquals(calls.filter(u=>u.pathname.startsWith('/rest/')).length,0);
 });
 
 Deno.test("restore process test boundaries", () => {
