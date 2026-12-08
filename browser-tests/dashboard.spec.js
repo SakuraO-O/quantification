@@ -1009,7 +1009,7 @@ test('v2 cached returns and changed revisions preserve per-query scroll and visi
 });
 
 test('parallel token refresh is single-flight and logout fences the late response',async({page})=>{
- await mockBackend(page);await login(page);let calls=0,release;const gate=new Promise(resolve=>{release=resolve;});
+ await mockBackend(page);await login(page);await expect(page.locator('[data-publication-version]')).toContainText('local-fi');let calls=0,release;const gate=new Promise(resolve=>{release=resolve;});
  await page.route('**/auth/v1/token?grant_type=refresh_token',async route=>{calls++;await gate;return json(route,{access_token:'late-token',refresh_token:'late-refresh',expires_in:3600});});
  await page.evaluate(()=>{sessionStorage.setItem('trend-dashboard-token-expires-at','1');window.pendingTokens=Promise.all([TrendDashboardAuth.getAccessToken(),TrendDashboardAuth.getAccessToken(),TrendDashboardAuth.getAccessToken()]);});
  await expect.poll(()=>calls).toBe(1);await page.evaluate(()=>TrendDashboardAuth.clearSession());release();
