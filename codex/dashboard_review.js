@@ -79,7 +79,7 @@
     if (!state.loggedIn) return;
     state.visible=data;root.hidden=!data;main.hidden=data;
     nav.querySelectorAll('button').forEach(button=>button.setAttribute('aria-current',button.dataset.ddPage===(data?'data':'dashboard')?'page':'false'));
-    if (!data) {closeDrawer();modal.close();return;}
+    if (!data) {closeDrawer();modal.close();window.dispatchEvent(new CustomEvent('trend-dashboard-main-visible'));return;}
     load();
   }
   function queryFor(tab=state.tab,view=state.views[tab]) {

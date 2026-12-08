@@ -1016,3 +1016,15 @@ test('parallel token refresh is single-flight and logout fences the late respons
  expect(await page.evaluate(()=>window.pendingTokens)).toEqual([null,null,null]);
  expect(await page.evaluate(()=>sessionStorage.getItem('trend-dashboard-access-token'))).toBeNull();expect(calls).toBe(1);
 });
+
+
+test('returning from hidden maintenance checks publication immediately and refreshes changed review data',async({page})=>{
+ const state=await detailsBackend(page,{v2:true});await page.clock.install();await openDetails(page);
+ const count=state.backend.requests.filter(r=>r.includes('/dashboard-api/data-status')).length;
+ await page.clock.fastForward(16000);expect(state.backend.requests.filter(r=>r.includes('/dashboard-api/data-status')).length).toBe(count);
+ state.backend.reviewSummary={revision:2,pending_facts:1,pending_years:0,pending_publish:1};
+ state.backend.statusHandler=route=>json(route,{version:'local-fixed-version-1',review:state.backend.reviewSummary,publication:{label:'数据正常',tone:'good',markets:[],details:[]}});
+ const overview=state.backend.requests.filter(r=>r.includes('/dashboard-api/overview')).length;
+ await page.locator('[data-dd-page=dashboard]').click();await expect.poll(()=>state.backend.requests.filter(r=>r.includes('/dashboard-api/data-status')).length).toBe(count+1);
+ await expect.poll(()=>state.backend.requests.filter(r=>r.includes('/dashboard-api/overview')).length).toBe(overview+1);
+});
