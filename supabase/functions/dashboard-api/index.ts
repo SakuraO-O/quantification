@@ -1,3 +1,4 @@
+import {traceFor} from '../_shared/performance.ts';
 // Read-only API for the Trend Observer dashboard.
 // Deploy with: supabase functions deploy dashboard-api --no-verify-jwt
 // The function verifies Auth itself so browser clients never receive a service key.
@@ -7,7 +8,8 @@ import {safeSummary, applyReviewInvalidations} from "../_shared/review.ts";
 import {actualDate, publicationStatus} from "./publication.ts";
 
 function json(request: Request, body: unknown, status = 200) {
-  return new Response(JSON.stringify(body), { status, headers: { ...corsHeaders(request), "Content-Type": "application/json" } });
+  const trace=traceFor(request),start=performance.now(),text=JSON.stringify(body);trace.times.serialize=performance.now()-start;
+  return new Response(text, { status, headers: { ...corsHeaders(request),...trace.headers(), "Content-Type": "application/json" } });
 }
 
 Deno.serve(async (request) => {
@@ -17,7 +19,7 @@ Deno.serve(async (request) => {
   const url = new URL(request.url);
   const authHeader = request.headers.get("Authorization");
   if (!authHeader) return json(request, { error: "unauthorized" }, 401);
-  const authorized = await authorizedClients(authHeader);
+  const authorized = await authorizedClients(authHeader,traceFor(request));
   if ("error" in authorized) return json(request, { error: authorized.error }, authorized.status);
   const { admin } = authorized;
   const permissions = new Set(["view_dashboard", "view_fundamentals", "edit_configuration"]);
