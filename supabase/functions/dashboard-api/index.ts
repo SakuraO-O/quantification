@@ -1,3 +1,4 @@
+import {traceFor} from '../_shared/performance.ts';
 // Read-only API for the Trend Observer dashboard.
 // Deploy with: supabase functions deploy dashboard-api --no-verify-jwt
 // The function verifies Auth itself so browser clients never receive a service key.
@@ -7,7 +8,8 @@ import {safeSummary, applyReviewInvalidations} from "../_shared/review.ts";
 import {actualDate, publicationStatus} from "./publication.ts";
 
 function json(request: Request, body: unknown, status = 200) {
-  return new Response(JSON.stringify(body), { status, headers: { ...corsHeaders(request), "Content-Type": "application/json" } });
+  const trace=traceFor(request),start=performance.now(),text=JSON.stringify(body);trace.times.serialize=performance.now()-start;
+  return new Response(text, { status, headers: { ...corsHeaders(request),...trace.headers(), "Content-Type": "application/json" } });
 }
 
 Deno.serve(async (request) => {
@@ -17,14 +19,25 @@ Deno.serve(async (request) => {
   const url = new URL(request.url);
   const authHeader = request.headers.get("Authorization");
   if (!authHeader) return json(request, { error: "unauthorized" }, 401);
-  const authorized = await authorizedClients(authHeader);
+  const authorized = await authorizedClients(authHeader,traceFor(request));
   if ("error" in authorized) return json(request, { error: authorized.error }, authorized.status);
   const { admin } = authorized;
   const permissions = new Set(["view_dashboard", "view_fundamentals", "edit_configuration"]);
   const canViewFundamentals = true;
+  const path = url.pathname.replace(/^.*dashboard-api/, "") || "/overview";
+  const requestedVersion=url.searchParams.get('version');
+  let version:any,runtime:any,review:any,allocationPacket:any,summaryAssets:any;
+  if(Deno.env.get('DASHBOARD_READ_MODE')!=='v1') {
+    const symbol=path.startsWith('/asset/')?decodeURIComponent(path.slice('/asset/'.length)):null;
+    const result=await admin.rpc('dashboard_read_packet',{p_version:requestedVersion,p_symbol:symbol,p_quarterly:!!symbol&&url.searchParams.get('section')!=='history',p_allocation:path==='/overview'});
+    if(result.error)return json(request,{error:'dashboard_query_failed'},500);
+    if(!result.data)return json(request,{error:'dashboard_not_ready'},503);
+    ({version,runtime,review:review,allocation:allocationPacket,summary_assets:summaryAssets}=result.data);
+    review=safeSummary(review);
+  } else {
   const {data: runtimeData, error: runtimeError} = await admin.rpc("dashboard_runtime_status");
-  const runtime = runtimeError ? null : runtimeData;
-  const requestedVersion = url.searchParams.get("version");
+  runtime = runtimeError ? null : runtimeData;
+
   let currentVersion = runtime?.current_version_id;
   if (!requestedVersion && !currentVersion) {
     // Reused content can make the current version older than the newest row.
@@ -39,22 +52,24 @@ Deno.serve(async (request) => {
   const versionQuery = admin.from("dashboard_versions")
     .select("dashboard_version_id,generated_at,latest_market_date,completeness,payload")
     .eq("is_complete",true).eq("dashboard_version_id",requestedVersion || currentVersion).limit(1);
-  const { data: version, error } = await versionQuery.maybeSingle();
+  const { data: storedVersion, error } = await versionQuery.maybeSingle();
   if (error) return json(request, { error: "dashboard_query_failed" }, 500);
+  version=storedVersion;
   if (!version) return json(request, { error: "dashboard_not_ready" }, 503);
 
-  const path = url.pathname.replace(/^.*dashboard-api/, "") || "/overview";
-  const payload = version.payload as Record<string, unknown>;
   const reviewResult = await admin.rpc("review_overview", {p_version:version.dashboard_version_id});
   if (reviewResult.error) return json(request,{error:"review_status_unavailable"},503);
-  const review = safeSummary(reviewResult.data);
+  review = safeSummary(reviewResult.data);
+  }
+  const payload=version.payload as Record<string,unknown>;
   const assets = applyReviewInvalidations(Array.isArray(payload.assets) ? payload.assets as Array<Record<string, unknown>> : [], review);
-  const marketDates = ["CN", "HK", "US"].filter(market => assets.some(asset => asset.market === market)).map(market => ({
+  const statusAssets=summaryAssets?applyReviewInvalidations(summaryAssets,review):assets;
+  const marketDates = ["CN", "HK", "US"].filter(market => statusAssets.some(asset => asset.market === market)).map(market => ({
     market,
-    dates: [...new Set(assets.filter(asset => asset.market === market).map(asset => actualDate(asset)).filter(Boolean))].sort(),
-    delayed: assets.some(asset => asset.market === market && asset.data_status === "delayed"),
+    dates: [...new Set(statusAssets.filter(asset => asset.market === market).map(asset => actualDate(asset)).filter(Boolean))].sort(),
+    delayed: statusAssets.some(asset => asset.market === market && asset.data_status === "delayed"),
   }));
-  const publication = publicationStatus(version, assets, runtime);
+  const publication = publicationStatus(version, statusAssets, runtime);
   const withoutQuarterly = (item: Record<string, unknown>) => {
     const { quarterly: _quarterly, ...summary } = item;
     return summary;
@@ -62,7 +77,7 @@ Deno.serve(async (request) => {
   if (path === "/overview") {
     // The RPC is the sole source for allocation ratios, thresholds, and text.
     // Do not derive these values from a dashboard-version snapshot in Edge.
-    const { data: allocation, error: allocationError } = await admin.rpc("compute_portfolio_allocation");
+    const { data: allocation, error: allocationError } = allocationPacket?{data:allocationPacket,error:null}:await admin.rpc("compute_portfolio_allocation");
     if (allocationError) return json(request, { error: "allocation_query_failed" }, 500);
     return json(request, { version: version.dashboard_version_id, generated_at: version.generated_at, latest_market_date: version.latest_market_date, completeness: version.completeness, permissions: [...permissions], ...payload, review, runtime, publication, market_dates: marketDates, assets: assets.map(withoutQuarterly), allocation });
   }

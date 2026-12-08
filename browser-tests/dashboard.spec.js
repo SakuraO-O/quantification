@@ -68,6 +68,7 @@ async function mockBackend(page, options = {}) {
     if (url.pathname === '/dashboard_config.js') {
       return route.fulfill({ contentType: 'text/javascript', body: `window.TREND_DASHBOARD_CONFIG = Object.freeze({
         projectRef: 'local-browser-test',
+        dataCacheEnabled: ${state.dataCacheEnabled===true},
         supabaseUrl: location.origin,
         apiBase: location.origin + '/functions/v1/dashboard-api',
         portfolioApiBase: location.origin + '/functions/v1/portfolio-config',
@@ -134,7 +135,7 @@ async function mockBackend(page, options = {}) {
       return json(route, { allocation_type: payload.allocation_type, data_date: payload.data_date,
         version: state.writes.length, allocation: state.allocation });
     }
-    if (['/', '/dashboard_review.js', '/dashboard_review.css', '/dashboard_auth.js', '/dashboard_quarterly.js', '/dashboard_runtime.js'].includes(url.pathname)) return route.continue();
+    if (['/', '/dashboard_cache.js', '/dashboard_review.js', '/dashboard_review.css', '/dashboard_auth.js', '/dashboard_quarterly.js', '/dashboard_runtime.js'].includes(url.pathname)) return route.continue();
     state.unexpected.push(`${request.method()} ${url.pathname}`);
     return route.abort();
   });
@@ -475,14 +476,14 @@ test('status polling preserves disclosure and known metadata on failure then rec
   await page.clock.install();
   const state=await mockBackend(page,{runtime:{checked_at:'2026-10-10T11:00:00Z'},publication:{label:'行情延迟',tone:'warn',markets:[{label:'A股',date:'2026-10-09',flags:['数据延迟']}],details:[]}});
   await login(page);await page.getByRole('button',{name:'展开明细'}).click();
-  state.statusFailure=true;await page.clock.runFor(61000);
+  state.statusFailure=true;await page.clock.runFor(16000);
   const host=page.locator('#dashboard-publication-status');
   await expect(host.locator('.publication-status')).toHaveText('运行状态未知');
   await expect(page.locator('#publication-details')).toBeVisible();
   await expect(host.locator('[data-publication-checked]')).toHaveText('2026-10-10 19:00:00');
   await expect(host).toContainText('2026-10-09');
   state.statusFailure=false;state.publication={label:'数据正常',tone:'good',markets:[{label:'A股',date:'2026-10-10',flags:[]}],details:[]};
-  await page.clock.runFor(60000);await expect(host.locator('.publication-status')).toHaveText('数据正常');
+  await page.clock.runFor(15000);await expect(host.locator('.publication-status')).toHaveText('数据正常');
   await expect(page.locator('#publication-details')).toBeVisible();
   await page.locator('#dashboard-logout').click();await expect(host).toBeHidden();
 });
@@ -491,7 +492,7 @@ test('late status response cannot replace a signed-out view',async({page})=>{
   await page.clock.install();let release;const gate=new Promise(resolve=>release=resolve);
   const state=await mockBackend(page,{statusGate:gate});await login(page);
   await expect(page.locator('#dashboard-publication-status')).toBeVisible();
-  await page.clock.runFor(61000);
+  await page.clock.runFor(16000);
   await expect.poll(()=>state.requests.filter(r=>r.includes('/data-status')).length).toBe(1);
   await page.locator('#dashboard-logout').click();release();
   await expect(page.locator('#dashboard-publication-status')).toBeHidden();
@@ -504,8 +505,8 @@ test('older status poll cannot overwrite a newer successful response',async({pag
     const old=++polls===1;if(old)await gate;
     return json(route,{version:'local-fixed-version-1',generated_at:'2026-10-10T10:00:00Z',publication:{label:old?'发布失败':'数据正常',tone:old?'error':'good',markets:[],details:[]}});
   }});
-  await login(page);await expect(page.locator('#dashboard-publication-status')).toBeVisible();await page.clock.runFor(61000);await expect.poll(()=>polls).toBe(1);
-  await page.clock.runFor(60000);await expect.poll(()=>polls).toBe(2);
+  await login(page);await expect(page.locator('#dashboard-publication-status')).toBeVisible();await page.clock.runFor(16000);await expect.poll(()=>polls).toBe(1);
+  await page.clock.runFor(15000);await expect.poll(()=>polls).toBe(2);
   await expect(page.locator('.publication-status')).toHaveText('数据正常');
   const response=page.waitForResponse(r=>r.url().includes('/data-status'));release();await response;await page.clock.runFor(20);
   await expect(page.locator('.publication-status')).toHaveText('数据正常');
@@ -739,7 +740,7 @@ test('index trend gaps render dashes without hiding advice or inventing valuatio
  expect(state.unexpected).toEqual([]);
 });
 
-async function detailsBackend(page) {
+async function detailsBackend(page,{v2=false}={}) {
   const sid='11111111-1111-1111-1111-111111111111';
   const stock={security_id:sid,symbol:'sh600900',name:'长江电力',is_active:true,asset_type:'股票'};
   const names=[['revenue','营业收入','CNY'],['net_profit','归母净利润','CNY'],['deducted_net_profit','扣非归母净利润','CNY'],['operating_cashflow','经营现金流','CNY'],['roe','加权净资产收益率','percent'],['asset_liability_ratio','资产负债率','percent']];
@@ -755,8 +756,9 @@ async function detailsBackend(page) {
   const overview=['financial','dividend','market'].map((category,i)=>({...stock,category,state:i===0?'failed':i===1?'paused':'normal',error:i===0?'来源请求超时':i===1?'来源授权失效':null,consecutive_failures:i===2?0:2,database_latest_date:i===2?'2026-12-05':i===1?'2025-12-31':'2026-06-30',last_success_at:'2026-12-01T01:00:00Z',last_attempt_at:'2026-12-06T01:00:00Z',adopted_source:'cninfo',next_retry_at:null}));
   const jobs=[{job_id:'job-old',state:'failed',trigger_type:'retry',requested_at:'2026-12-06T01:00:00Z',started_at:'2026-12-06T01:00:00Z',finished_at:'2026-12-06T01:01:00Z',error:'来源请求超时',result:{source_ids:[sources[1].id],rows_received:0,rows_changed:0}}];
   const data={stocks:[stock],financial,dividends:[dividend],sources,overview,models:[model],annual:[annual],published:null};
+  const revisions={catalog_rev:'1:2026-12-08',day:'2026-12-08',publication_version:null,objects:{[sid]:{inputs:{financial:1,amount:1,payout:1,market:1,source:1},generation:'fixture-gen',calculation_version:'fixture',ready:true}}};
   const writes=[];let conflict=false;
-  const backend=await mockBackend(page,{reviewHandler:async(route,url,request)=>{
+  const backend=await mockBackend(page,{dataCacheEnabled:v2,reviewHandler:async(route,url,request)=>{
     const path=url.pathname.replace('/functions/v1/quarterly-review','');
     if(request.method()==='POST'){
       const body=JSON.parse(request.postData());writes.push({path,body});
@@ -781,7 +783,8 @@ async function detailsBackend(page) {
       return json(route,{});
     }
     if(path==='/data/bundle')throw new Error('Bulk bundle must not be requested');
-    if(path==='/data/options')return json(route,{stocks:data.stocks,financial_years:[...new Set(data.financial.map(r=>r.report_year))],dividend_years:[2025],providers:['cninfo'],market_providers:['eastmoney'],published:data.published});
+    if(path==='/data/revisions')return json(route,revisions);
+    if(path==='/data/options')return json(route,{...(v2?{catalog_rev:revisions.catalog_rev}:{}),stocks:data.stocks,financial_years:[...new Set(data.financial.map(r=>r.report_year))],dividend_years:[2025],providers:['cninfo'],market_providers:['eastmoney'],published:data.published});
     if(path==='/data/page'||path==='/data/navigation') {
       const p=url.searchParams,tab=p.get('tab'),view=p.get('view'),page=Number(p.get('page')||0),f=Object.fromEntries(p);
       let rows=tab==='financial'?data.financial:tab==='dividend'?(view==='plans'?data.dividends:data.annual):(view==='overview'?data.overview:data.sources);
@@ -799,9 +802,16 @@ async function detailsBackend(page) {
       if(tab==='financial'&&view!=='metric') {
         const keys=[...new Set(rows.map(r=>r.security_id+':'+r.report_period))];total=keys.length;const selected=new Set(keys.slice(page*50,page*50+50));rows=rows.filter(r=>selected.has(r.security_id+':'+r.report_period));
       } else rows=rows.slice(page*50,page*50+50);
-      const out={financial:[],dividends:[],annual:[],sources:[],overview:[],models:data.models,total,page,page_size:50,items:rows};
+      const out={...(v2?{read_schema_version:2,revisions,published:data.published}:{}),financial:[],dividends:[],annual:[],sources:[],overview:[],models:data.models,total,page,page_size:50,items:rows};
       out[tab==='financial'?'financial':tab==='dividend'?(view==='plans'?'dividends':'annual'):view==='overview'?'overview':'sources']=rows;
       return json(route,out);
+    }
+    if(path==='/data/detail') {
+      const p=url.searchParams,kind=p.get('kind'),id=p.get('id');
+      const item=kind==='financial'?data.financial.find(r=>r.id===id):kind==='dividend'?data.dividends.find(r=>r.id===id):kind==='annual'?data.annual[0]:{security_id:sid,report_period:p.get('period')};
+      const filtered=data.financial.filter(r=>r.is_current&&(!p.get('metric')||r.metric_code===p.get('metric'))).sort((a,b)=>b.report_period.localeCompare(a.report_period)||names.findIndex(m=>m[0]===a.metric_code)-names.findIndex(m=>m[0]===b.metric_code));
+      const navigation=kind==='context'?data.models[0].single_rows.flatMap(row=>names.map(([metric])=>({kind:'calculation',id:sid+':'+row.period+':'+metric,security_id:sid,period:row.period,metric}))):filtered.map(r=>({kind:'financial',id:r.id,current:r.is_current}));
+      return json(route,{item,history:kind==='financial'?data.financial.filter(r=>r.metric_code===item.metric_code&&r.report_period===item.report_period):data.dividends,sources:data.sources.filter(s=>s.period===(item.report_period||item.fiscal_year+'-12-31')),models:data.models,financial:data.financial,dividends:data.dividends,revisions,published:data.published,navigation:p.get('navigation')==='true'?navigation:null,read_schema_version:2});
     }
     if(path==='/data/context')return json(route,{models:data.models});
     if(path==='/data/dividend'){const item=data.dividends.find(r=>r.id===url.searchParams.get('id'));return json(route,{item,history:data.dividends.filter(r=>r.plan_key===item.plan_key),sources:data.sources.filter(s=>s.period===item.report_period),models:data.models});}
@@ -813,7 +823,7 @@ async function detailsBackend(page) {
     if(path==='/summary')return json(route,{revision:0,pending_facts:0,pending_publish:0});
     return json(route,{items:[]});
   }});
-  return {data,writes,backend,setConflict:value=>conflict=value,finishSource:()=>{overview[0].state='normal';overview[0].error=null;overview[0].consecutive_failures=0;jobs[0].state='succeeded';jobs[0].finished_at='2026-12-07T01:01:00Z';}};
+  return {data,writes,backend,revisions,setConflict:value=>conflict=value,finishSource:()=>{overview[0].state='normal';overview[0].error=null;overview[0].consecutive_failures=0;jobs[0].state='succeeded';jobs[0].finished_at='2026-12-07T01:01:00Z';}};
 }
 async function openDetails(page){await login(page);await page.locator('[data-dd-page=data]').click();await expect(page.locator('#dd-table tbody tr')).not.toHaveCount(0);}
 
@@ -960,4 +970,61 @@ test('financial pages query only current logical rows, retain cross-page navigat
  await page.locator('[data-dd-view=metric]').click();await page.locator('[data-dd-filter=metric]').selectOption('revenue');await expect(page.locator('#dd-pages')).toContainText('共 104 条');
  await page.locator('[data-dd-view=year]').click();await expect(page.locator('#dd-pages')).toContainText('共 26 条');
  const query=requests.filter(u=>u.pathname.endsWith('/page')).at(-1).searchParams;expect(query.has('metric')).toBe(false);expect(query.has('history')).toBe(false);
+});
+
+
+test('v2 cached pages render before version confirmation, unchanged checks read no page or options',async({page})=>{
+ const state=await detailsBackend(page,{v2:true});await openDetails(page);await page.locator('[data-dd-view=metric]').click();await expect(page.locator('#dd-table tbody tr')).toHaveCount(18);
+ const count=state.backend.requests.length;let release;const gate=new Promise(resolve=>{release=resolve;});
+ await page.route('**/quarterly-review/data/revisions',async route=>{await gate;return route.fallback();});
+ await page.locator('[data-dd-view=period]').click();await expect(page.locator('#dd-table tbody tr')).toHaveCount(3);await expect(page.locator('#dd-message')).toContainText('正在核对缓存版本');
+ expect(state.backend.requests.slice(count).some(r=>r.includes('/data/page'))).toBe(false);
+ release();await expect(page.locator('#dd-message')).toBeHidden();
+ const metric=await page.evaluate(()=>window.__trendDataPerformance.at(-1));expect(metric.cache).toBe(true);expect(metric.visible_ms).toBeLessThan(100);
+ expect(state.backend.requests.filter(r=>r.includes('/data/options'))).toHaveLength(1);
+});
+test('v2 detail is aggregated and a changed revision reloads the cached page',async({page})=>{
+ const state=await detailsBackend(page,{v2:true});await openDetails(page);const count=state.backend.requests.length;
+ await page.locator('[data-dd-open^="financial:"]').first().click();await expect(page.locator('#financial-detail')).toContainText('版本记录');
+ const requests=state.backend.requests.slice(count);expect(requests.filter(r=>r.includes('/data/detail'))).toHaveLength(1);expect(requests.some(r=>r.includes('/financial/detail/')||r.includes('/data/context')||r.includes('/data/navigation'))).toBe(false);
+ await page.locator('[data-dd-close]').click();state.revisions.objects[state.data.stocks[0].security_id].inputs.financial++;
+ const previous=state.backend.requests.filter(r=>r.includes('/data/page')).length;
+ await page.locator('[data-dd-view=period]').click();await expect.poll(()=>state.backend.requests.filter(r=>r.includes('/data/page')).length).toBe(previous+1);
+ await expect(page.locator('#dd-message')).toBeHidden();
+});
+
+
+test('v2 cached returns and changed revisions preserve per-query scroll and visibility resumes validation',async({page})=>{
+ const state=await detailsBackend(page,{v2:true});await openDetails(page);
+ const position=await page.locator('#dd-table').evaluate(el=>{el.style.height='80px';el.style.width='400px';el.style.overflow='auto';el.scrollTop=50;el.scrollLeft=100;return {top:el.scrollTop,left:el.scrollLeft};});
+ expect(position.top).toBeGreaterThan(0);expect(position.left).toBeGreaterThan(0);
+ await page.locator('[data-dd-view=metric]').click();await expect(page.locator('#dd-table tbody tr')).toHaveCount(18);
+ await page.locator('[data-dd-view=period]').click();await expect(page.locator('#dd-message')).toBeHidden();
+ const scroll=()=>page.locator('#dd-table').evaluate(el=>({top:el.scrollTop,left:el.scrollLeft}));expect(await scroll()).toEqual(position);
+ state.revisions.objects[state.data.stocks[0].security_id].inputs.financial++;
+ await page.locator('[data-dd-view=period]').click();await expect(page.locator('#dd-message')).toBeHidden();expect(await scroll()).toEqual(position);
+ const previous=state.backend.requests.filter(r=>r.includes('/data/revisions')).length;
+ await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+ await expect.poll(()=>state.backend.requests.filter(r=>r.includes('/data/revisions')).length).toBe(previous+1);
+});
+
+test('parallel token refresh is single-flight and logout fences the late response',async({page})=>{
+ await mockBackend(page);await login(page);await expect(page.locator('[data-publication-version]')).toContainText('local-fi');let calls=0,release;const gate=new Promise(resolve=>{release=resolve;});
+ await page.route('**/auth/v1/token?grant_type=refresh_token',async route=>{calls++;await gate;return json(route,{access_token:'late-token',refresh_token:'late-refresh',expires_in:3600});});
+ await page.evaluate(()=>{sessionStorage.setItem('trend-dashboard-token-expires-at','1');window.pendingTokens=Promise.all([TrendDashboardAuth.getAccessToken(),TrendDashboardAuth.getAccessToken(),TrendDashboardAuth.getAccessToken()]);});
+ await expect.poll(()=>calls).toBe(1);await page.evaluate(()=>TrendDashboardAuth.clearSession());release();
+ expect(await page.evaluate(()=>window.pendingTokens)).toEqual([null,null,null]);
+ expect(await page.evaluate(()=>sessionStorage.getItem('trend-dashboard-access-token'))).toBeNull();expect(calls).toBe(1);
+});
+
+
+test('returning from hidden maintenance checks publication immediately and refreshes changed review data',async({page})=>{
+ const state=await detailsBackend(page,{v2:true});await page.clock.install();await openDetails(page);
+ const count=state.backend.requests.filter(r=>r.includes('/dashboard-api/data-status')).length;
+ await page.clock.fastForward(16000);expect(state.backend.requests.filter(r=>r.includes('/dashboard-api/data-status')).length).toBe(count);
+ state.backend.reviewSummary={revision:2,pending_facts:1,pending_years:0,pending_publish:1};
+ state.backend.statusHandler=route=>json(route,{version:'local-fixed-version-1',review:state.backend.reviewSummary,publication:{label:'数据正常',tone:'good',markets:[],details:[]}});
+ const overview=state.backend.requests.filter(r=>r.includes('/dashboard-api/overview')).length;
+ await page.locator('[data-dd-page=dashboard]').click();await expect.poll(()=>state.backend.requests.filter(r=>r.includes('/dashboard-api/data-status')).length).toBe(count+1);
+ await expect.poll(()=>state.backend.requests.filter(r=>r.includes('/dashboard-api/overview')).length).toBe(overview+1);
 });

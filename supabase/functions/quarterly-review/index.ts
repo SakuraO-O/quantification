@@ -1,10 +1,12 @@
-import {dataOptions, dataPage, dataRecordDetail, dataBundle, sourceDetail, sourceAction, marketRecords, requestCalculation} from './data.ts';
+import {traceFor} from '../_shared/performance.ts';
+import {dataRevisions, dataDetail, dataOptions, dataPage, dataRecordDetail, dataBundle, sourceDetail, sourceAction, marketRecords, requestCalculation} from './data.ts';
 import { authorizedClients, corsHeaders } from '../_shared/supabase.ts';
 import {financialRecords, financialFilters, financialDetail, FinancialQueryError} from './financial.ts';
 import { safeJob, safeSummary } from '../_shared/review.ts';
 
 function json(req: Request, body: unknown, status = 200) {
-  return new Response(JSON.stringify(body), {status, headers:{...corsHeaders(req), 'Content-Type':'application/json'}});
+  const trace=traceFor(req),start=performance.now(),text=JSON.stringify(body);trace.times.serialize=performance.now()-start;
+  return new Response(text, {status, headers:{...corsHeaders(req),...trace.headers(), 'Content-Type':'application/json'}});
 }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const officialHosts = new Set(['static.cninfo.com.cn','www.cninfo.com.cn','www.sse.com.cn','www.szse.cn','disc.static.szse.cn']);
@@ -68,11 +70,13 @@ Deno.serve(async request => {
   if (request.method === 'OPTIONS') return new Response('ok',{headers:corsHeaders(request)});
   if (!['GET','POST'].includes(request.method)) return json(request,{error:'method_not_allowed'},405);
   const header = request.headers.get('Authorization'); if (!header) return json(request,{error:'unauthorized'},401);
-  const auth = await authorizedClients(header); if ('error' in auth) return json(request,{error:auth.error},auth.status);
+  const auth = await authorizedClients(header,traceFor(request)); if ('error' in auth) return json(request,{error:auth.error},auth.status);
   const {admin,user} = auth; const url = new URL(request.url);
   const path = url.pathname.replace(/^.*quarterly-review/,'') || '/summary';
   try {
     if (request.method === 'GET') {
+      if (path === '/data/revisions') return json(request,await dataRevisions(admin,url));
+      if (path === '/data/detail') {const detail=await dataDetail(admin,url);return json(request,detail||{error:'financial_record_missing'},detail?200:404);}
       if (path === '/data/options') return json(request, await dataOptions(admin));
       if (path === '/data/page' || path === '/data/navigation') return json(request,await dataPage(admin,url,path.endsWith('/navigation')));
       if (['/data/dividend','/data/annual-detail','/data/source-record','/data/context'].includes(path)) return json(request,await dataRecordDetail(admin,url,path.slice('/data/'.length)));

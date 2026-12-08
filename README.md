@@ -268,3 +268,18 @@ trend-v2.3.0为本轮开始前已发布的计算基线；本轮股票区间涨�
 - 执行：`POST /data/retry`、`/data/check`及`/data/recalculate`创建真实数据库任务；`data_details.yml`使用现有`REVIEW_GITHUB_TOKEN/REVIEW_GITHUB_REPOSITORY/REVIEW_GITHUB_REF`派发配置和`SUPABASE_URL/SUPABASE_SECRET_KEY`执行。每5分钟只处理真实到期任务，无任务跳过安装；本地相同入口为`python -m codex.trend_observer.cli data-drain [--data-job UUID]`。来源任务不发送通知、不执行Wind核实或云端发布；连接检查不写事实和成功时间。
 
 本期8个新增迁移按`20261206010000`至`20261207050000`顺序执行；确认迁移可用后更新Python任务与Edge，最后发布页面。已有`trend-v2.4.0`历史迁移/全量重抓不属于本期步骤。新快照使用`:data-details-v1`发布计算标识及独立字段依赖，须由更新后的Python生成；缺来源元数据如实显示。生产验收须在迁移、接口、任务及页面部署后运行`scripts/verify_dashboard_production.mjs`并核对同一版本。
+
+
+## 查询性能协议 v2（需先部署迁移，当前代码不代表已发布）
+
+`dashboard_query_projections`、`data_revision_models`、`data_query_packets`按生成顺序部署后，更新Python写侧和Edge；读取接口仍鉴权，金融计算仍由Python负责。`DASHBOARD_READ_MODE=v1`与`DATA_DETAILS_READ_MODE=v1`分别提供旧接口回退；默认v2。旧Worker写入会清除v2投影就绪标记，不能以旧代次冒充当前结果。
+
+新Worker默认使用`data_detail_inputs_v2/data_store_result_v2`，`DATA_DETAILS_WRITE_MODE=v1`仅供过渡回退。迁移旧结果可逐证券执行`python -m codex.trend_observer.cli data-project --symbol sh600900`；仅在原结果仍匹配当前输入时初始化，不抓取来源、不排队、不发布。失败保持待重算，沿既有计算流程处理。开启页面缓存前，检查目标证券的`data_revisions`中ready、输入修订、结果代次和计算规则。未知或不匹配不可标为当前。
+
+`dashboard_config.js`的`dataCacheEnabled`默认false，完成读写协议及失效验证后才能随Pages发布开启。缓存上限8页/16MB，导航快照独立限制2份；退出清理。命中先显示上次确认数据并复核版本；visible_ms与confirmed_ms分别记录在浏览器`__trendDataPerformance`，不得把缓存显示时间当服务器最新数据确认时间。
+
+Edge响应包含X-Request-ID、Server-Timing和X-Query-Count；db计时及计数表示数据库HTTP请求，不是数据库函数内部每条语句的计数，序列化另记。区域A/B可在授权的小样本读取中使用官方forceFunctionRegion参数；未经实测保持默认区域，不搬库。
+
+本地检查：`npm run test:database`、`node --test tests/query_cache.test.mjs`、`npm run test:browser`以及现有Python/Edge CI。`node scripts/measure_dashboard_queries.mjs 30`只在本地PGlite合成数据中比较输入校验SQL，输出中位数/P95；不连接生产，所得倍率不是浏览器端到端提速。原生PostgreSQL并发检查由CI隔离服务运行，脚本拒绝连接非localhost或非专用测试数据库。
+
+发布顺序为新增迁移→兼容Python→按对象初始化→Edge→Pages→经验证后开启缓存。回退先关缓存，再切读取协议；保留事实、依据、审计和CAS/租约校验，不逆迁移删除历史。读取优化无需补抓数据或重发金融快照。

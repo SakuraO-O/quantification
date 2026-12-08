@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timezone, date
 from decimal import Decimal
 import json
+import os
 
 from .assets import active_assets, security_id
 from .quarterly import build_quarterly, _dividend_year, _decimal, _source, METRICS
@@ -112,11 +113,17 @@ def build_detail_model(facts, events, documents, reviews, prices, signals):
 
 
 def refresh_model(store, sid):
-    inputs = store.rpc('data_detail_inputs', {'p_security': sid})
+    v2 = os.environ.get('DATA_DETAILS_WRITE_MODE', 'v2') != 'v1'
+    inputs = store.rpc('data_detail_inputs_v2' if v2 else 'data_detail_inputs', {'p_security': sid})
     before = inputs['input_hash']
     facts, events, docs, reviews, prices, signals = (inputs[key] for key in ('facts','events','documents','reviews','prices','signals'))
     payload = build_detail_model(facts, events, docs, reviews, prices, signals)
-    saved = store.rpc('data_store_result', {'p_security': sid, 'p_hash': before, 'p_payload': payload, 'p_version': DATA_VERSION})
+    args = {'p_security': sid, 'p_hash': before, 'p_payload': payload, 'p_version': DATA_VERSION}
+    if v2:
+        if inputs.get('input_revisions') is None:
+            raise RuntimeError('数据读取协议尚未初始化')
+        args['p_revisions'] = inputs['input_revisions']
+    saved = store.rpc('data_store_result_v2' if v2 else 'data_store_result', args)
     if not saved:
         raise RuntimeError('计算期间输入发生变化，请重试')
     return payload
@@ -202,3 +209,14 @@ def scheduled_source(store, asset, category, trigger_type="schedule"):
                       'failed' if completed['state'] in ('partial','expired','failed') else completed['state'],
                       rows_received=result.get('rows_received', 0), rows_changed=result.get('rows_changed', 0),
                       first_affected_date=result.get('first_affected_date'), message=result.get('error') or result.get('message') or '')
+
+
+def project_saved_model(store, sid):
+    """Initialize one matching saved result. No source fetch, enqueue or recalculation."""
+    inputs = store.rpc('data_detail_inputs_v2', {'p_security': sid})
+    records = store.select('data_detail_results', select='input_hash,payload,calculation_version', filters={'security_id': f'eq.{sid}'}, limit=1)
+    if not records or inputs.get('input_revisions') is None or records[0]['input_hash'] != inputs['input_hash']:
+        return False
+    row = records[0]
+    return store.rpc('data_store_result_v2', {'p_security':sid,'p_hash':inputs['input_hash'],'p_payload':row['payload'],
+                                            'p_version':row['calculation_version'],'p_revisions':inputs['input_revisions']})

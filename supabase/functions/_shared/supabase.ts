@@ -1,3 +1,4 @@
+import type {QueryTrace} from './performance.ts';
 import { createClient } from "npm:@supabase/supabase-js@2.106.2";
 
 function requiredEnv(name: string): string {
@@ -20,23 +21,24 @@ function namedKey(jsonName: string, singleName: string, legacyName: string): str
   throw new Error(`missing_supabase_key:${jsonName}`);
 }
 
-export function supabaseClients(authHeader: string) {
+export function supabaseClients(authHeader: string, trace?:QueryTrace) {
   const url = requiredEnv("SUPABASE_URL");
   const publishableKey = namedKey("SUPABASE_PUBLISHABLE_KEYS", "SUPABASE_PUBLISHABLE_KEY", "SUPABASE_ANON_KEY");
   const secretKey = namedKey("SUPABASE_SECRET_KEYS", "SUPABASE_SECRET_KEY", "SUPABASE_SERVICE_ROLE_KEY");
   return {
     viewer: createClient(url, publishableKey, {
       auth: { autoRefreshToken: false, persistSession: false },
-      global: { headers: { Authorization: authHeader } },
+      global: { headers: { Authorization: authHeader },...(trace?{fetch:(input:RequestInfo|URL,init?:RequestInit)=>trace.run('auth',()=>fetch(input,init))}:{}) },
     }),
     admin: createClient(url, secretKey, {
+      ...(trace?{global:{fetch:(input:RequestInfo|URL,init?:RequestInit)=>trace.run('db',()=>fetch(input,init))}}:{}),
       auth: { autoRefreshToken: false, persistSession: false },
     }),
   };
 }
 
-export async function authorizedClients(authHeader: string) {
-  const clients = supabaseClients(authHeader);
+export async function authorizedClients(authHeader: string, trace?:QueryTrace) {
+  const clients = supabaseClients(authHeader,trace);
   const { data, error } = await clients.viewer.auth.getUser();
   if (error || !data.user) return { error: "unauthorized" as const, status: 401, ...clients };
   return { user: data.user, ...clients };
@@ -59,7 +61,8 @@ export function corsHeaders(request: Request) {
   const origin = requestOrigin ? normalizedOrigin(requestOrigin) : null;
   return {
     ...(origin && allowed.includes(origin) ? { "Access-Control-Allow-Origin": origin } : {}),
-    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-region",
+    "Access-Control-Expose-Headers": "Server-Timing, X-Request-ID, X-Query-Count",
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
     "Vary": "Origin",
   };
