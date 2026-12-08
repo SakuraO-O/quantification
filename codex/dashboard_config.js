@@ -1,6 +1,6 @@
 window.TREND_DASHBOARD_CONFIG = Object.freeze({
   // Enable only after revision/projection readiness is verified for the release.
-  dataCacheEnabled: false,
+  dataCacheEnabled: true,
   queryRegion: null, // Compare with automatic routing before pinning a region.
   projectRef: "calebaqhmihatnssjgon",
   supabaseUrl: "https://calebaqhmihatnssjgon.supabase.co",
