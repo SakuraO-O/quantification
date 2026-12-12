@@ -335,14 +335,14 @@ window.TrendReportYears=(()=>{
     if(state.form||state.busy)return;
     detailController?.abort();detailController=new AbortController();
     const sequence=++state.detailSequence;
+    state.detail={kind,id};
+    drawerShell('正在读取详情','', '', '<p>正在读取…</p>');
+    try {
     if(!keepNavigation&&['dividend','annual'].includes(kind)){
       const snapshot=await api('/data/navigation?'+queryFor('dividend',state.views.dividend),undefined,detailController.signal);
       if(sequence!==state.detailSequence)return;
       state.navigation=snapshot.items;state.index=state.navigation.findIndex(e=>e.kind===kind&&e.id===id);
     }
-    state.detail={kind,id};
-    drawerShell('正在读取详情','', '', '<p>正在读取…</p>');
-    try {
       if(state.bundle.read_schema_version===2){
         const needNav=!keepNavigation&&(kind==='financial'||kind==='calculation'),navQuery=queryFor('financial',state.views.financial);navQuery.delete('page');
         const navKey=navQuery.toString(),cachedNav=needNav?navigationCache.get(navKey):null;
@@ -628,7 +628,11 @@ window.TrendReportYears=(()=>{
     else if(b.hasAttribute('data-dd-next')||b.hasAttribute('data-dd-previous')){if(state.form)return;state.index+=b.hasAttribute('data-dd-next')?1:-1;const entry=state.navigation[state.index];if(entry){if(entry.kind==='market')openMarket(entry.id,true);else openRecord(entry.kind,entry.id,true);}}
     else if(b.hasAttribute('data-dd-register'))registerEvidence();
     else if(b.hasAttribute('data-dd-register-save'))saveEvidence();
-    else if(b.dataset.ddOpen){const [kind,...id]=b.dataset.ddOpen.split(':');openRecord(kind,id.join(':'));}
+    else if(b.dataset.ddOpen){const [kind,...parts]=b.dataset.ddOpen.split(':'),id=parts.join(':');
+      if(state.detail?.kind==='annual'&&kind==='dividend'){
+        state.navigation=state.detail.dividends.filter(p=>p.is_current).map(p=>({kind:'dividend',id:p.id}));state.index=state.navigation.findIndex(e=>e.id===id);openRecord(kind,id,true);
+      }else openRecord(kind,id);
+    }
   });
   drawer.addEventListener('cancel',event=>{event.preventDefault();if(!state.busy){state.form=null;closeDrawer();}});
   modal.addEventListener('click',async event=>{
@@ -642,10 +646,11 @@ window.TrendReportYears=(()=>{
     else if(b.dataset.ddRelated)related(b.dataset.ddRelated);
     else if(b.hasAttribute('data-dd-copy')){const text=modal.querySelector('#dd-error-copy');try{await navigator.clipboard.writeText(text.value);b.textContent='已复制';}catch(_){text.hidden=false;text.select();b.textContent='请选中下方文字复制';}}
   });
+  modal.addEventListener('close',()=>{if(!modal.open){state.sourceSequence=(state.sourceSequence||0)+1;sourceContext=null;sourceNavigation=[];sourceNavigationParent=null;sourceIndex=-1;}});
   function signedIn(){if(!state.loggedIn)resetCache();state.loggedIn=true;nav.hidden=false;}
   window.addEventListener('trend-dashboard-authenticated',signedIn);
   window.addEventListener('trend-dashboard-overview',signedIn);
-  window.addEventListener('trend-dashboard-signed-out',()=>{resetCache();state.loggedIn=false;state.visible=false;state.sequence++;state.detailSequence++;state.bundle=null;state.form=null;root.hidden=true;main.hidden=false;nav.hidden=true;drawer.close();modal.close();});
+  window.addEventListener('trend-dashboard-signed-out',()=>{resetCache();state.loggedIn=false;state.visible=false;state.sequence++;state.detailSequence++;state.bundle=null;state.form=null;sourceContext=null;sourceNavigation=[];sourceNavigationParent=null;state.sourceSequence=(state.sourceSequence||0)+1;root.hidden=true;main.hidden=false;nav.hidden=true;drawer.close();modal.close();});
   auth.getAccessToken().then(token=>{if(token)signedIn();}).catch(()=>{});
   document.addEventListener('visibilitychange',()=>{
     if(!document.hidden&&state.loggedIn&&state.visible&&!state.loading&&!state.busy&&!state.form&&!drawer.open&&!modal.open)load(true);
