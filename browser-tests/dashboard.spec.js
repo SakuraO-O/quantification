@@ -888,6 +888,9 @@ test('market defaults and reset use Beijing previous seven dates and preserve in
   await page.locator('[data-dd-filter=start]').fill('2026-01-01');await page.locator('[data-dd-reset]').click();await expect(page.locator('[data-dd-filter=start]')).toHaveValue('2026-11-30');
   await page.locator('[data-dd-market]').first().click();await expect(page.locator('#financial-detail')).toContainText('腾讯行情');await expect(page.locator('#financial-detail')).toContainText('东方财富');await expect(page.locator('#financial-detail')).toContainText('未确认');
   await expect(page.locator('[data-dd-form]')).toHaveCount(0);
+  await page.locator('[data-dd-close]').click();await page.locator('[data-dd-view=signals]').click();
+  await expect(page.locator('#dd-table tbody tr').first().locator('td').nth(2)).toHaveText('20.00');
+  await expect(page.locator('[data-dd-filter=source]')).toHaveCount(0);
 });
 test('source modal preserves history on return and attention through real retry states',async({page})=>{
   await page.clock.install();const state=await detailsBackend(page);await openDetails(page);await page.locator('[data-dd-tab=sources]').click();await page.locator('[data-dd-filter=status]').selectOption('attention');
