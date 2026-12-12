@@ -304,7 +304,7 @@ Deno.test('financial page and navigation forward only active view filters withou
  response=await handler(request('/data/navigation?tab=financial&view=metric&metric=roe&history=true'));
  assertEquals(response.status,200);assertEquals((await response.json()).items[0].id,'fact');
  call=calls.find(c=>c.url.pathname.endsWith('/data_financial_page'))!;assertEquals(call.body.p_navigation,true);
- for(const query of ['tab=bad','view=invalid','page=-1','stock=bad','year=abc','view=metric&metric=unknown','tab=sources&view=records&start=2026-02-30','tab=sources&view=records&start=2026-12-07&end=2026-12-06']) {
+ for(const query of ['tab=bad','view=invalid','page=-1','stock=bad','year=abc','year_from=abc','year_from=2026&year_to=2025','year=2025&year_from=2024','sort_by=unknown&sort_dir=asc','sort_by=revenue&sort_dir=wrong','sort_dir=asc','view=metric&metric=unknown','tab=sources&view=records&start=2026-02-30','tab=sources&view=records&start=2026-12-07&end=2026-12-06']) {
   reset();response=await handler(request('/data/page?'+query));assertEquals(response.status,400);await response.body?.cancel();assertEquals(calls.length,1);
  }
  reset();response=await handler(request('/data/options',undefined,false));assertEquals(response.status,401);await response.body?.cancel();assertEquals(calls.length,0);
@@ -345,7 +345,7 @@ Deno.test('v2 financial page is one RPC with no live hashes, full-history reads 
 Deno.test('v2 keeps an independently valid Decimal cell and rejects a distinct value without Number rounding',async()=>{
  reset();Deno.env.set('DATA_DETAILS_READ_MODE','v2');const sid='11111111-1111-1111-1111-111111111111';
  const fact={id:'fact',security_id:sid,report_period:'2025-12-31',metric_code:'net_profit',period_type:'annual',is_current:true,verification_status:'verified',version:2,value:'123.1234567890123400',unit:'CNY',source_document_id:'doc',content_hash:'hash'};
- const model={security_id:sid,valid:{financial:false,amount:true,payout:false,market:true},single_rows:[{period:'2025-12-31',cells:{net_profit:{value:'123.12345678901234',source:{fact_id:'fact',fact_version:2,value:'123.12345678901234',unit:'CNY',document_id:'doc',document_hash:'hash'}}}}]};
+ const model={security_id:sid,calculation_version:'data-details-v2',valid:{financial:false,amount:true,payout:false,market:true},single_rows:[{period:'2025-12-31',cells:{net_profit:{value:'123.12345678901234',source:{fact_id:'fact',fact_version:2,value:'123.12345678901234',unit:'CNY',document_id:'doc',document_hash:'hash'}}}}]};
  const packet=()=>({items:[{security_id:sid,report_period:'2025-12-31'}],total:1,page:0,page_size:50,model_packet:{models:[structuredClone(model)],financial:[fact],sources:[]},read_schema_version:2,revisions:{objects:{}}});
  dataRpc.data_read_page_packet=packet();let response=await handler(request('/data/page?tab=financial&view=quarter'));assertEquals(response.status,200);let result=await response.json();assertEquals(result.models[0].single_rows[0].cells.net_profit.value,'123.12345678901234');
  fact.value='123.12345678901235';dataRpc.data_read_page_packet=packet();response=await handler(request('/data/page?tab=financial&view=quarter'));result=await response.json();assertEquals(result.models[0].single_rows[0].cells.net_profit.value,null);assertEquals(result.models[0].valid.amount,true);

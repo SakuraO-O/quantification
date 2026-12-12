@@ -120,3 +120,28 @@
 @media(max-width:760px){.topmeta{flex-wrap:wrap;justify-content:flex-end}.dd-navigation button{padding:6px}.dd-navigation{width:100%}.brand-sub,.header-motto{display:none}#sources-detail .su-detail-grid{grid-template-columns:1fr}#sources-detail .su-current{border-right:0;padding-right:0}#financial-detail .fm-drawer-head{align-items:flex-start}.dd-detail-nav{max-width:185px}.data-report-toolbar .fm-filter input[type=date]{max-width:145px}.data-report-toolbar .fm-filter select{max-width:calc(100vw - 90px)}}
 
 @media(max-width:680px){.topbar-inner{justify-content:space-between;padding:12px;gap:8px}.brand{gap:8px;flex-shrink:0}.brand h1{white-space:nowrap;font-size:18px}.topmeta{min-width:0}.dd-navigation{justify-content:flex-end}.dd-navigation button{font-size:12px;padding:6px}}
+
+
+#financial-prototype .report-year-field{display:flex;align-items:center;gap:8px;flex-wrap:wrap;color:#536573;font-size:12px;font-weight:700}
+.report-year-range{display:flex;align-items:center;gap:7px;width:242px;height:34px;padding:0 9px;border:1px solid #cbd5dd;border-radius:5px;background:#fff;font-weight:400;transition:border-color .15s,box-shadow .15s}
+.report-year-range:hover{border-color:#6c8b9e}.report-year-range:focus-within,.report-year-range[data-open="true"]{border-color:#284257;box-shadow:0 0 0 2px #28425714}.report-year-range:has([aria-invalid="true"]){border-color:#c03b42}
+.report-year-input-wrap{display:flex;align-items:center;flex:1;min-width:0}
+#financial-prototype .report-year-input{width:100%;min-width:0;height:30px;padding:4px 0;border:0;outline:0;background:transparent;color:var(--ink);font:inherit;font-size:12px;font-variant-numeric:tabular-nums;text-align:left}
+.report-year-input::placeholder{color:#98a5af}.report-year-separator{color:#95a2ad;font-size:16px;flex:none}
+.report-year-calendar,.report-year-clear{display:grid;place-items:center;flex:none;border:0;background:none;padding:0;width:16px;height:22px;color:#8c9aa5;cursor:pointer}.report-year-calendar svg{width:15px;height:15px}.report-year-clear{font-size:16px}.report-year-clear[hidden]{display:none}
+.report-year-picker{position:fixed;z-index:1300;width:308px;max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);overflow-y:auto;overscroll-behavior:contain;border:1px solid #d7e0e7;border-radius:8px;background:#fff;color:var(--ink);box-shadow:0 10px 30px #18304624;padding:0;font-size:12px}
+.report-year-picker[hidden]{display:none!important}.report-year-picker button{font:inherit;cursor:pointer}.report-year-picker button:focus-visible{outline:2px solid #426b85;outline-offset:2px}
+.report-year-picker-head{display:flex;align-items:center;justify-content:space-between;padding:13px 12px;border-bottom:1px solid #e7edf1}.report-year-picker-head strong{font-size:14px;font-weight:650;color:#284257}.report-year-picker-head button{border:0;background:none;color:#697c89;font-size:20px;padding:0 8px}.report-year-picker button:disabled{opacity:.3;cursor:default}
+.report-year-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px 0;padding:16px 12px}
+.report-year-grid button{height:36px;margin:0;border:0;border-radius:4px;background:transparent;color:var(--ink);font-variant-numeric:tabular-nums}.report-year-grid button.adjacent{color:#9aa7b1}.report-year-grid button.in-range{background:#edf3f7;color:#365b72;border-radius:0}.report-year-grid button:hover{background:#e3edf3}.report-year-grid button[aria-pressed="true"]{background:#284257;color:#fff;font-weight:700}
+.report-year-picker-hint{padding:10px 14px;border-top:1px solid #edf1f4;color:#778995;font-size:11px;line-height:1.5}
+#financial-prototype .fm-header-unit{color:#84929e;font-weight:400}
+@media(max-width:760px){#financial-prototype .report-year-field{flex-basis:100%}}
+
+#financial-prototype .fm-row-unit{display:inline;color:#8296a5;font-weight:400;font-size:11px}
+#financial-prototype .fm-stock-report th{white-space:nowrap!important}
+.dd-sort{border:0;background:transparent;font:inherit;color:inherit;cursor:pointer;padding:0}
+.dd-hint{border-bottom:1px dashed #9d7951;cursor:help}
+#financial-prototype table:has(th.dd-operation) th:last-child,#financial-prototype table:has(th.dd-operation) td:last-child{position:sticky;right:0;background:#fff;z-index:4;box-shadow:-1px 0 #e4e9ed}
+#financial-prototype table:has(th.dd-operation) th:last-child{background:#f4f7f9;z-index:5}
+#financial-detail .dd-detail-nav button{height:30px}
