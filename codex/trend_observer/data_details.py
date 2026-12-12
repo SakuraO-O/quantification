@@ -7,11 +7,11 @@ import json
 import os
 
 from .assets import active_assets, security_id
-from .quarterly import build_quarterly, _dividend_year, _decimal, _source, METRICS
-from .dividends import reviewed_annual_dividend_summary
+from .quarterly import build_quarterly, _decimal, _source, METRICS
+from .annual_maintenance import annual_maintenance
 from .ingestion import CALCULATION_VERSION
 
-DATA_VERSION = 'data-details-v1'
+DATA_VERSION = 'data-details-v2'
 
 
 def period_evidence(fact, documents):
@@ -83,7 +83,8 @@ def build_detail_model(facts, events, documents, reviews, prices, signals):
                 cells[metric] = cell
             single_rows.append({'period': period, 'year': year, 'quarter': q, 'cells': cells})
     review_map = {int(row['fiscal_year']): row for row in reviews}
-    years = sorted(set(review_map) | {int(row['fiscal_year']) for row in events}, reverse=True)
+    years = sorted(set(review_map) | {int(row['fiscal_year']) for row in events}
+                   | {int(str(row['report_period'])[:4]) for row in current if row.get('period_type') == 'annual'}, reverse=True)
     latest = max(prices, key=lambda row: str(row['trade_date']), default={})
     quote_day = str(latest['trade_date']) if latest.get('trade_date') else None
     close = latest.get('raw_close')
@@ -91,16 +92,7 @@ def build_detail_model(facts, events, documents, reviews, prices, signals):
     for year in years:
         profit = next((row for row in current if str(row['report_period']) == f'{year}-12-31'
                        and row['metric_code'] == 'net_profit' and row['period_type'] == 'annual'), None)
-        verified_profit = _decimal(profit.get('value')) if profit and profit.get('verification_status') == 'verified' else None
-        annual = _dividend_year(year, events, review_map.get(year), verified_profit)
-        review = review_map.get(year) or {}
-        complete_year = review.get('status') == 'complete' and bool(review.get('source_document_id'))
-        summary = reviewed_annual_dividend_summary(events, complete_year, annual, quote_day or str(datetime.now(timezone.utc).date()), close, year)
-        annual_rows.append({'year': year, **summary, 'payout_ratio': annual.get('payout_ratio'),
-                            'payout_issue': annual.get('payout_issue') or (None if annual.get('payout_ratio') is not None else '年度事项待确认'),
-                            'profit_id': profit.get('financial_fact_id') if profit else None,
-                            'profit_value': profit.get('value') if profit else None,
-                            'profit_version': profit.get('version') if profit else None,
+        annual_rows.append({**annual_maintenance(year, events, documents, profit, review_map.get(year)),
                             'quote_day': quote_day, 'close': close})
     signal_map = {str(row['trade_date']): row for row in signals}
     market = []

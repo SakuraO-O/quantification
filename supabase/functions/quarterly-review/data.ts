@@ -176,17 +176,23 @@ function validateModels(models: any[], financial: any[], sources: any[], hashes:
         }
         return [key,{...cell,current}];
       }))}));
-    return {...model, valid: Object.fromEntries(['financial','amount','payout','market'].map(key => [key, model.valid ? Boolean(model.valid[key]) : Boolean(model.input_hashes?.[key] && model.input_hashes[key] === actual[key])]))};
+    return {...model, valid: Object.fromEntries(['financial','amount','payout','market'].map(key => [key, (!['amount','payout'].includes(key)||model.calculation_version==='data-details-v2') && (model.valid ? Boolean(model.valid[key]) : Boolean(model.input_hashes?.[key] && model.input_hashes[key] === actual[key]))]))};
   });
 }
 
-const pageViews: Record<string,string[]> = {financial:['period','year','quarter','metric'],dividend:['plans','years'],sources:['overview','records']};
+const pageViews: Record<string,string[]> = {financial:['period','year','quarter','metric'],dividend:['plans','years'],sources:['overview','records'],market:['daily','signals']};
 function pageQuery(url: URL) {
   const p=url.searchParams,tab=p.get('tab')||'financial',view=p.get('view')||pageViews[tab]?.[0],raw=p.get('page')||'0';
   if (!pageViews[tab]?.includes(view) || !/^\d+$/.test(raw) || Number(raw)>1000000) throw new FinancialQueryError('invalid_data_query');
-  const keys=['stock',...(tab==='financial'?['year',...(view==='metric'?['metric','basis','status','history']:view==='quarter'?['quarter']:view==='period'?['period']:[])]:tab==='dividend'?['year',...(view==='plans'?['stage','status']:['complete'])]:['category',...(view==='overview'?['status']:['source','start','end'])])];
+  const keys=['stock',...(tab==='financial'?['year','year_from','year_to',...(view==='metric'?['metric','basis','status','history']:view==='quarter'?['quarter']:view==='period'?['period']:[])]:tab==='dividend'?['year','year_from','year_to',...(view==='plans'?['stage','status']:['complete'])]:tab==='market'?['start','end',...(view==='daily'?['source']:[])]:['category',...(view==='overview'?['status']:['source','start','end'])])];
   const f: Record<string,any>={view};
   for(const key of keys)if(p.get(key))f[key]=p.get(key);
+  if(tab==='financial'&&view!=='metric')for(const key of ['sort_by','sort_dir'])if(p.get(key))f[key]=p.get(key);
+  if ([f.year_from,f.year_to].some(y=>y&&!/^[1-9]\d{3}$/.test(y))
+    || (f.year_from&&f.year_to&&f.year_from>f.year_to)
+    || (f.year&&((f.year_from&&f.year_from!==f.year)||(f.year_to&&f.year_to!==f.year)))
+    || (f.sort_by&&!financialMetrics.slice(0,6).includes(f.sort_by))
+    || (f.sort_dir&&!['asc','desc'].includes(f.sort_dir)) || Boolean(f.sort_by)!==Boolean(f.sort_dir))throw new FinancialQueryError('invalid_data_query');
   if ((f.stock&&!uuid.test(f.stock)) || (f.year&&!/^[1-9]\d{3}$/.test(f.year))
     || (f.metric&&!financialMetrics.includes(f.metric)) || (f.basis&&!['annual','year_to_date','quarter_end','single_quarter'].includes(f.basis))
     || (f.history&&!['true','false'].includes(f.history)) || (f.period&&!['03-31','06-30','09-30','12-31'].includes(f.period))
@@ -211,8 +217,8 @@ export async function pageModels(admin: Admin, keys: any[]) {
 export async function dataPage(admin: Admin,url: URL,navigation=false) {
   const {tab,view,filters:f,page}=pageQuery(url);
   if(navigation) {
-    if(tab!=='financial')throw new FinancialQueryError('invalid_data_query');
-    return required(await admin.rpc('data_financial_page',{p_filters:f,p_page:page,p_navigation:true}));
+    if(tab==='financial')return required(await admin.rpc('data_financial_page',{p_filters:f,p_page:page,p_navigation:true}));
+    return required(await admin.rpc('data_navigation',{p_tab:tab,p_filters:f}));
   }
   if(Deno.env.get('DATA_DETAILS_READ_MODE')!=='v1') {
     const result=required(await admin.rpc('data_read_page_packet',{p_tab:tab,p_filters:f,p_page:page}));
@@ -234,6 +240,8 @@ export async function dataPage(admin: Admin,url: URL,navigation=false) {
     if(tab==='dividend') {
       query=query.eq('is_current',true);
       if(f.year)query=query.eq('fiscal_year',Number(f.year));
+      if(f.year_from)query=query.gte('fiscal_year',Number(f.year_from));
+      if(f.year_to)query=query.lte('fiscal_year',Number(f.year_to));
       if(f.stage)query=query.eq('event_stage',f.stage);
       if(f.status==='verified')query=query.eq('amount_status','verified').eq('total_status','verified');
       if(f.status==='candidate')query=query.or('amount_status.neq.verified,total_status.neq.verified');

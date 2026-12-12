@@ -18,7 +18,7 @@ from .supabase_store import SupabaseStore
 from .total_return import stock_three_year_returns
 
 
-PUBLICATION_CALCULATION_VERSION = CALCULATION_VERSION + ":publication-20261123:review-v1:dividend-v2:data-details-v1"
+PUBLICATION_CALCULATION_VERSION = CALCULATION_VERSION + ":publication-20261123:review-v1:dividend-v2:data-details-v1:priced-date-v2"
 
 
 CURRENT_SIGNAL_FIELDS = (
@@ -38,7 +38,7 @@ class DashboardPublisher:
         return self.store.select("securities", filters={"is_active": "eq.true"}, order="asset_type.asc,name.asc")
 
     def _latest_signal(self, sid: str) -> dict | None:
-        rows = self.store.select("asset_daily_signals", filters={"security_id": f"eq.{sid}"}, order="trade_date.desc", limit=1)
+        rows = self.store.select("asset_daily_signals", filters={"security_id": f"eq.{sid}", "close": "gt.0"}, order="trade_date.desc", limit=1)
         return rows[0] if rows else None
 
     @staticmethod
@@ -271,6 +271,10 @@ class DashboardPublisher:
                 }
                 asset_issues.append(issue)
                 signal = self._unavailable_current_signal(expected_date, issue["reason"], actual_date.isoformat())
+                if original_signal.get("close") is not None:
+                    signal |= {"trade_date": actual_date.isoformat(), "close": original_signal["close"],
+                               "price_available": True}
+                    valid_dates.append(actual_date.isoformat())
             else:
                 actual_date = pd.Timestamp(signal["trade_date"]).date()
                 if actual_date < expected_date:
@@ -279,7 +283,11 @@ class DashboardPublisher:
                         "expected": expected_date.isoformat(), "actual": actual_date.isoformat(),
                     }
                     asset_issues.append(issue)
-                    signal = self._unavailable_current_signal(expected_date, issue["reason"], actual_date.isoformat())
+                    signal = signal | {"data_status": "delayed", "data_issue": issue["reason"],
+                                       "expected_trade_date": expected_date.isoformat(),
+                                       "last_valid_trade_date": actual_date.isoformat(),
+                                       "price_available": signal.get("close") is not None}
+                    valid_dates.append(actual_date.isoformat())
                 else:
                     valid_dates.append(actual_date.isoformat())
                     signal = signal | {
@@ -287,6 +295,7 @@ class DashboardPublisher:
                         "data_issue": None,
                         "last_valid_trade_date": actual_date.isoformat(),
                     }
+            signal["expected_trade_date"] = expected_date.isoformat()
             signal = {key: value for key, value in signal.items() if key != "updated_at"}
             record = {
                 "security_id": asset["security_id"], "name": asset["name"], "symbol": asset["symbol"], "market": asset["market"], "asset_type": asset["asset_type"],
@@ -314,7 +323,7 @@ class DashboardPublisher:
                 record["history_calculation_version"] = (original_signal or {}).get("calculation_version")
                 record["price_basis_date"] = record.get("last_valid_trade_date")
                 record["price_reference_close"] = (original_signal or {}).get("close")
-                if signal.get("data_status") == "current":
+                if signal.get("data_status") == "current" or signal.get("price_available"):
                     verified = self._dividend_history_current(asset, signal["trade_date"])
                     by_year: dict[int, set[str]] = {}
                     for event in dividends:

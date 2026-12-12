@@ -1,3 +1,35 @@
+
+window.TrendReportYears=(()=>{
+ let panel,active,decade,anchor=null,hovered=null;
+ const valid=value=>value===''||(/^\d{4}$/.test(value)&&Number(value)>=1);
+ function defaultYear(now=new Date()){
+  const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(now);
+  const part=type=>Number(parts.find(p=>p.type===type).value),year=part('year');return String(part('month')<5?year-1:year);
+ }
+ const icon='<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="3" y="4" width="14" height="13" rx="1"/><path d="M3 8h14M7 2v4m6-4v4M6 11h2m3 0h2m-7 3h2m3 0h2"/></svg>';
+ function html(prefix,label){return '<div class="report-year-field"><span>'+label+'</span><div class="report-year-range" role="group" aria-label="'+label+'范围">'+['start','end'].map((side,i)=>(i?'<span class="report-year-separator" aria-hidden="true">→</span>':'')+'<span class="report-year-input-wrap"><input id="'+prefix+'-year-'+side+'" class="report-year-input" type="text" inputmode="numeric" maxlength="4" autocomplete="off" placeholder="'+(i?'结束年份':'开始年份')+'" aria-label="'+label+(i?'结束年份':'开始年份')+'" aria-haspopup="dialog" aria-expanded="false"></span>').join('')+'<button type="button" class="report-year-calendar" aria-label="选择年度范围">'+icon+'</button><button type="button" class="report-year-clear" aria-label="清空年度范围" hidden>×</button></div></div>'}
+ function group(){return active.closest('.report-year-range')}
+ function inputs(){return group().querySelectorAll('input')}
+ function close(){if(panel)panel.hidden=true;if(active){inputs().forEach(input=>input.setAttribute('aria-expanded','false'));group().dataset.open='false'}active=null;anchor=null;hovered=null}
+ function sync(input){const range=input.closest('.report-year-range');range.querySelector('.report-year-clear').hidden=Array.from(range.querySelectorAll('input')).every(field=>!field.value)}
+ function normalize(pair){if(pair[0].value&&pair[1].value&&valid(pair[0].value)&&valid(pair[1].value)&&pair[0].value>pair[1].value){const first=pair[0].value;pair[0].value=pair[1].value;pair[1].value=first}}
+ function commit(input){sync(input);input.dispatchEvent(new Event('change',{bubbles:true}))}
+ function position(){const rect=group().getBoundingClientRect(),width=Math.min(308,innerWidth-24),height=panel.offsetHeight;panel.style.left=Math.max(12,Math.min(rect.left,innerWidth-width-12))+'px';panel.style.top=(rect.bottom+8+height<=innerHeight?rect.bottom+8:Math.max(12,rect.top-height-8))+'px'}
+ function paint(){const pair=inputs(),chosen=anchor===null?Array.from(pair,input=>valid(input.value)&&input.value?Number(input.value):null):[anchor,hovered],bounds=chosen.filter(year=>year!==null),min=Math.min(...bounds),max=Math.max(...bounds);panel.querySelectorAll('[data-report-year]').forEach(button=>{const year=Number(button.dataset.reportYear);button.setAttribute('aria-pressed',String(bounds.includes(year)));button.classList.toggle('in-range',bounds.length===2&&year>min&&year<max)})}
+ function draw(){panel.innerHTML='<div class="report-year-picker-head"><button type="button" data-year-shift="-10" aria-label="前十年"'+(decade===0?' disabled':'')+'>«</button><strong>'+String(Math.max(1,decade)).padStart(4,'0')+'年–'+String(Math.min(9999,decade+9)).padStart(4,'0')+'年</strong><button type="button" data-year-shift="10" aria-label="后十年"'+(decade===9990?' disabled':'')+'>»</button></div><div class="report-year-grid" role="group" aria-label="选择两个年份">'+Array.from({length:12},(_,i)=>decade-1+i).filter(year=>year>=1&&year<=9999).map(year=>'<button type="button" data-report-year="'+year+'" class="'+(year<decade||year>decade+9?'adjacent':'')+'" aria-pressed="false">'+String(year).padStart(4,'0')+'</button>').join('')+'</div><div class="report-year-picker-hint" role="status">'+(anchor===null?'任选两个年份，自动按先后排序':'已选 '+String(anchor).padStart(4,'0')+' 年，再选一个年份即生效')+'</div>';paint();position()}
+ function open(input){if(active&&group()===input.closest('.report-year-range')){active=input;position();return}close();active=input;const pair=inputs();decade=Math.floor(Number(Array.from(pair,field=>field.value).find(value=>value&&valid(value))||defaultYear())/10)*10;
+  if(!panel){panel=document.createElement('section');panel.className='report-year-picker';panel.setAttribute('role','dialog');panel.setAttribute('aria-label','选择报告年度范围');panel.hidden=true;document.body.append(panel);panel.addEventListener('mousedown',e=>{if(e.target.closest('button'))e.preventDefault()});panel.addEventListener('click',e=>{const button=e.target.closest('button');if(!button||button.disabled)return;if(button.dataset.yearShift){decade+=Number(button.dataset.yearShift);draw()}else if(button.dataset.reportYear){const year=Number(button.dataset.reportYear);if(anchor===null){anchor=year;hovered=null;draw()}else{const pair=inputs(),focus=active;pair[0].value=String(Math.min(anchor,year)).padStart(4,'0');pair[1].value=String(Math.max(anchor,year)).padStart(4,'0');pair.forEach(sync);close();commit(pair[1]);focus.focus()}}});panel.addEventListener('mouseover',e=>{const button=e.target.closest('[data-report-year]');if(anchor!==null&&button){hovered=Number(button.dataset.reportYear);paint()}});panel.addEventListener('mouseleave',()=>{if(active&&anchor!==null){hovered=null;paint()}})}
+  panel.hidden=false;group().dataset.open='true';inputs().forEach(field=>field.setAttribute('aria-expanded','true'));draw();
+ }
+ function mount(root,prefix){const pair=['start','end'].map(side=>root.querySelector('#'+prefix+'-year-'+side)),range=pair[0].closest('.report-year-range');range.querySelector('.report-year-calendar').addEventListener('click',()=>{pair[0].focus();open(pair[0])});range.querySelector('.report-year-clear').addEventListener('click',()=>{pair.forEach(input=>{input.value='';sync(input)});close();commit(pair[1]);pair[0].focus()});range.addEventListener('click',e=>{if(e.target===range||e.target.classList.contains('report-year-separator')){pair[0].focus();open(pair[0])}});
+  pair.forEach(input=>{input.value=defaultYear();sync(input);input.addEventListener('click',()=>open(input));input.addEventListener('input',()=>sync(input));input.addEventListener('change',()=>{normalize(pair);sync(input);close()});input.addEventListener('keydown',e=>{if(e.key==='Escape'){close();e.stopPropagation()}else if(e.key==='ArrowDown'){e.preventDefault();open(input)}else if(e.key==='Enter'){e.preventDefault();commit(input);close()}});});}
+ function error(root,prefix){const pair=['start','end'].map(side=>root.querySelector('#'+prefix+'-year-'+side));const message=pair.every(input=>valid(input.value))?'':'请输入有效的四位年份。';pair.forEach(input=>input.parentElement.setAttribute('aria-invalid',String(!!message)));return message}
+ function matches(root,prefix,year){const start=root.querySelector('#'+prefix+'-year-start').value,end=root.querySelector('#'+prefix+'-year-end').value;return (!start||Number(year)>=Number(start))&&(!end||Number(year)<=Number(end))}
+ function setRange(root,prefix,start,end){const pair=['start','end'].map(side=>root.querySelector('#'+prefix+'-year-'+side));pair[0].value=start;pair[1].value=end;normalize(pair);pair.forEach(sync);close();commit(pair[1])}
+ document.addEventListener('mousedown',e=>{if(active&&!panel.contains(e.target)&&!group().contains(e.target))close()});document.addEventListener('focusin',e=>{if(active&&!panel.contains(e.target)&&!group().contains(e.target))close()});document.addEventListener('keydown',e=>{if(e.key==='Escape')close()});window.addEventListener('resize',close);window.addEventListener('scroll',e=>{if(active&&!panel.contains(e.target))close()},true);
+ return {html,mount,error,matches,setRange,defaultYear,close};
+})();
+
 (function () {
   'use strict';
   const auth = window.TrendDashboardAuth;
@@ -11,7 +43,10 @@
   const stages = {proposal:'预案',approved:'已批准未实施',implemented:'已实施'};
   const bases = {annual:'全年',year_to_date:'年初至今累计',quarter_end:'期末',single_quarter:'单季度',ttm:'TTM'};
   const providerNames = {eastmoney:'东方财富',tencent:'腾讯行情',cninfo:'巨潮资讯'};
-  const time = value => value ? new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(new Date(value)) : '—';
+  const time = value => {
+    if(!value||!Number.isFinite(Date.parse(value)))return '—';
+    return new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',...(/T\d{2}:\d{2}:\d{2}/.test(String(value))?{second:'2-digit'}:{}),hour12:false}).format(new Date(value));
+  };
   const number = (value, digits=2, scale=1) => value == null || !Number.isFinite(Number(value)) ? '—' : (Number(value)/scale).toLocaleString('zh-CN',{minimumFractionDigits:digits,maximumFractionDigits:digits});
   const unit = value => ({CNY:'元',percent:'%', 'CNY/share':'元/股'}[value] || value || '单位未确认');
   const formatted = (value, basis, digits=2) => number(value,digits,basis==='CNY'?1e8:1);
@@ -26,7 +61,9 @@
     const at = offset => new Date(+day-offset*86400000).toISOString().slice(0,10);
     return {start:at(7),end:at(1)};
   }
-  const state = {loggedIn:false,visible:false,tab:'financial',views:{financial:'period',dividend:'plans',market:'daily',sources:'overview'},filters:{financial:{},dividend:{},market:marketRange(),sources:{}},pages:{},bundle:null,market:{items:[],total:0},sequence:0,marketSequence:0,detailSequence:0,detail:null,form:null,busy:false,navigation:[],index:0};
+  const yearRange=()=>({year_from:window.TrendReportYears.defaultYear(),year_to:window.TrendReportYears.defaultYear()});
+  const withinYear=(f,y)=>(!f.year_from||Number(y)>=Number(f.year_from))&&(!f.year_to||Number(y)<=Number(f.year_to));
+  const state = {loggedIn:false,visible:false,tab:'financial',views:{financial:'period',dividend:'plans',market:'daily',sources:'overview'},sorts:{},filters:{financial:yearRange(),dividend:yearRange(),market:marketRange(),sources:{}},pages:{},bundle:null,market:{items:[],total:0},sequence:0,marketSequence:0,detailSequence:0,detail:null,form:null,busy:false,navigation:[],index:0};
   const Cache=window.TrendVersionCache;
   const pageCache=new Cache.VersionCache(),navigationCache=new Cache.VersionCache(2,2*1024*1024),inFlight=new Map();
   let epoch=0,loadController=null,detailController=null;
@@ -50,7 +87,7 @@
   main.after(root);
   const drawer = document.createElement('dialog');drawer.id='financial-detail';drawer.setAttribute('aria-label','数据详情');document.body.append(drawer);
   const modal = document.createElement('dialog');modal.id='sources-detail';modal.setAttribute('aria-label','来源与更新详情');document.body.append(modal);
-  let sourceContext = null;
+  let sourceContext = null,sourceNavigation=[],sourceIndex=-1,sourceNavigationParent=null;
 
   function api(path, body, signal) {
     const key=epoch+':'+path,existing=inFlight.get(key);
@@ -84,8 +121,9 @@
   }
   function queryFor(tab=state.tab,view=state.views[tab]) {
     const f=state.filters[tab],params=new URLSearchParams({tab,view,page:String(state.pages[tab+':'+view]||0)});
-    const keys=['stock',...(tab==='financial'?['year',...(view==='metric'?['metric','basis','status','history']:view==='quarter'?['quarter']:view==='period'?['period']:[])]:tab==='dividend'?['year',...(view==='plans'?['stage','status']:['complete'])]:['category',...(view==='overview'?['status']:['source','start','end'])])];
+    const keys=['stock',...(tab==='financial'?['year_from','year_to',...(view==='metric'?['metric','basis','status','history']:view==='quarter'?['quarter']:view==='period'?['period']:[])]:tab==='dividend'?['year_from','year_to',...(view==='plans'?['stage','status']:['complete'])]:tab==='market'?['start','end',...(view==='daily'?['source']:[])]:['category',...(view==='overview'?['status']:['source','start','end'])])];
     for(const key of keys)if(f[key])params.set(key,String(f[key]));
+    if(tab==='financial'&&view!=='metric'&&state.sorts[view]){params.set('sort_by',state.sorts[view].key);params.set('sort_dir',state.sorts[view].direction);}
     return params;
   }
   async function load(quiet=false,force=false) {
@@ -155,7 +193,7 @@
     let controls=selectControl('stock','股票',stocks.map(s=>[s.security_id,`${s.name} · ${s.symbol}`]),f.stock);
     if (tab==='financial' || tab==='dividend') {
       const years=(tab==='financial'?b.financial_years:b.dividend_years)||[];
-      controls+=selectControl('year',tab==='financial'?'报告年度':'所属报告年度',years.map(y=>[y,y]),f.year);
+      controls+=window.TrendReportYears.html('dd',tab==='financial'?'报告年度':'所属报告年度');
       if (tab==='financial') {
         if (view==='period') controls+=selectControl('period','报告期',[['03-31','一季度'],['06-30','半年报'],['09-30','三季度'],['12-31','年报']],f.period);
         if (view==='quarter') controls+=selectControl('quarter','季度',[['1','一季度'],['2','二季度'],['3','三季度'],['4','四季度']],f.quarter);
@@ -172,13 +210,19 @@
     }
     const views={financial:[['period','按报告期'],['year','按年度'],['quarter','按单季度'],['metric','逐项记录']],dividend:[['plans','逐笔方案'],['years','年度汇总']],market:[['daily','每日行情'],['signals','计算结果']],sources:[['overview','更新概况'],['records','来源记录']]};
     root.querySelector('#dd-toolbar').innerHTML=`<div class="data-report-toolbar"><div class="fm-filter">${controls}<button class="mk-reset" data-dd-reset>重置</button><button class="mk-reset" data-dd-refresh>刷新</button></div><div class="fm-view"><div>${views[tab].map(([key,label])=>`<button data-dd-view="${key}" class="${view===key?'active':''}">${label}</button>`).join('')}</div></div></div>`;
+    if(tab==='financial'||tab==='dividend'){
+      window.TrendReportYears.mount(root,'dd');
+      ['start','end'].forEach((side,i)=>root.querySelector('#dd-year-'+side).value=f[i?'year_to':'year_from']||'');
+      root.querySelector('.report-year-clear').hidden=!f.year_from&&!f.year_to;
+    }
   }
   function cell(value, basis, reason, id, digits=2) {
     const text=formatted(value,basis,digits);
     return `<button class="fm-cell" ${id?`data-dd-open="${escape(id)}"`: 'disabled'}>${text}${reason?`<small>${escape(reason)}</small>`:''}</button>`;
   }
+  function hint(value,reasons=[]){return reasons.length?`<span class="dd-hint" tabindex="0" title="${escape(reasons.join('；'))}">${value}</span>`:value;}
   function table(headers, rows) {
-    root.querySelector('#dd-table').innerHTML=`<table class="fm-table fm-stock-report"><thead><tr>${headers.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.length?rows.join(''):`<tr><td colspan="${headers.length}" class="fm-no-results">暂无符合条件的数据，可调整当前视图的查询条件。</td></tr>`}</tbody></table>`;
+    root.querySelector('#dd-table').innerHTML=`<table class="fm-table fm-stock-report"><thead><tr>${headers.map((h,i)=>`<th class="${i===headers.length-1&&h==='操作'?'dd-operation':''}">${(h.includes('<')?h:h.replace(/( \/ .*)$/,'<span class="fm-row-unit">$1</span>'))}</th>`).join('')}</tr></thead><tbody>${rows.length?rows.join(''):`<tr><td colspan="${headers.length}" class="fm-no-results">暂无符合条件的数据，可调整当前视图的查询条件。</td></tr>`}</tbody></table>`;
   }
   function pageRows(rows) {
     const key=state.tab+':'+selectedView(), page=state.pages[key]||0;
@@ -189,7 +233,7 @@
   }
   function financialRows() {
     const f=state.filters.financial,view=state.views.financial;
-    const rows=state.bundle.financial.filter(r=>(!f.stock||r.security_id===f.stock)&&(!f.year||String(r.report_year)===f.year));
+    const rows=state.bundle.financial.filter(r=>(!f.stock||r.security_id===f.stock)&&withinYear(f,r.report_year));
     if(view==='metric') return rows.filter(r=>(f.history||r.is_current)&&(!f.metric||r.metric_code===f.metric)&&(!f.basis||r.period_type===f.basis)&&(!f.status||r.verification_status===f.status));
     return rows.filter(r=>r.is_current && (r.period_type==='quarter_end'||r.period_type===(String(r.report_period).endsWith('12-31')?'annual':'year_to_date')) && (view!=='year'||String(r.report_period).endsWith('12-31')) && (view!=='period'||!f.period||String(r.report_period).endsWith(f.period)));
   }
@@ -198,7 +242,7 @@
     if (view==='metric') {
       const sorted=rows.sort((a,b)=>b.report_period.localeCompare(a.report_period)||a.symbol.localeCompare(b.symbol)||metrics.findIndex(m=>m[0]===a.metric_code)-metrics.findIndex(m=>m[0]===b.metric_code)||b.version-a.version);
 
-      table(['股票','报告期','指标','入库值','单位','统计口径','核实状态','版本'],pageRows(sorted).map(r=>`<tr><td>${stockLabel(r)}</td><td>${escape(r.report_period)}${r.is_current?'':'<small>历史</small>'}</td><td>${escape(r.metric_name)}</td><td>${cell(r.value,r.unit,r.verification_status==='verified'?null:'待核实','financial:'+r.id)}</td><td>${r.unit==='CNY'?'亿元':unit(r.unit)}</td><td>${escape(bases[r.period_type]||r.period_type)}</td><td>${status(r.verification_status)}</td><td>v${r.version}</td></tr>`));
+      table(['股票','报告期','指标','入库值','单位','统计口径','核实状态','核实时间','入库时间','版本'],pageRows(sorted).map(r=>`<tr><td>${stockLabel(r)}</td><td>${escape(r.report_period)}${r.is_current?'':'<small>历史</small>'}</td><td>${escape(r.metric_name)}</td><td>${cell(r.value,r.unit,r.verification_status==='verified'?null:'待核实','financial:'+r.id)}</td><td>${r.unit==='CNY'?'亿元':unit(r.unit)}</td><td>${escape(bases[r.period_type]||r.period_type)}</td><td>${status(r.verification_status)}</td><td>${time(r.verified_at)}</td><td>${time(r.created_at)}</td><td>v${r.version}</td></tr>`));
       return;
     }
     let grouped=[];
@@ -207,9 +251,9 @@
         if(f.stock&&stock.security_id!==f.stock) continue;
         const model=modelFor(stock.security_id);
         const periods=[...new Set(state.bundle.financial.filter(r=>r.security_id===stock.security_id&&r.is_current).map(r=>r.report_period))];
-        grouped.push(...periods.filter(p=>(!f.year||p.slice(0,4)===f.year)&&(!f.quarter||String(Number(p.slice(5,7))/3)===f.quarter)).map(period=>{
+        grouped.push(...periods.filter(p=>withinYear(f,p.slice(0,4))&&(!f.quarter||String(Number(p.slice(5,7))/3)===f.quarter)).map(period=>{
           const computed=model?.single_rows?.find(r=>r.period===period);
-          return {...stock,period,cells:Object.fromEntries(metrics.slice(0,6).map(([key])=>[key,computed?computed.cells[key]:{value:null,reason:key==='roe'?'待补单季值':'待重算'}])),computed:true};
+          return {...stock,period,raw_ids:state.bundle.financial.find(r=>r.security_id===stock.security_id&&r.report_period===period)?.raw_ids||{},cells:Object.fromEntries(metrics.slice(0,6).map(([key])=>[key,computed?computed.cells[key]:{value:null,reason:key==='roe'?'待补单季值':'待重算'}])),computed:true};
         }));
       }
     } else {
@@ -223,32 +267,32 @@
       }
       grouped=[...map.values()];
     }
-    grouped.sort((a,b)=>b.period.localeCompare(a.period)||a.symbol.localeCompare(b.symbol));
-    table(['股票',view==='year'?'年度':view==='quarter'?'季度':'报告期',...metrics.slice(0,6).map(m=>`${m[1]}<small class="fm-row-unit">${m[2]==='CNY'?'亿元':'%'}</small>`)],pageRows(grouped).map(row=>`<tr><td>${stockLabel(row)}</td><td>${view==='year'?row.period.slice(0,4)+'年':view==='quarter'?row.period.slice(0,4)+' Q'+Number(row.period.slice(5,7))/3:escape(row.period)}</td>${metrics.slice(0,6).map(([metric,,basis])=>{const item=row.cells[metric];return `<td>${item?cell(item.value,basis,row.computed?item.reason:item.verification_status==='verified'?null:'待核实',row.computed?'calculation:'+row.security_id+':'+row.period+':'+metric:'financial:'+item.id):'<span class="fm-empty">—<small class="dv-sub">指标缺失</small></span>'}</td>`;}).join('')}</tr>`));
+    const positions=new Map(state.bundle.financial.map((r,i)=>[r.security_id+':'+r.report_period,i]));
+    grouped.sort((a,b)=>positions.get(a.security_id+':'+a.period)-positions.get(b.security_id+':'+b.period));
+    table(['股票',view==='year'?'年度':view==='quarter'?'季度':'报告期',...metrics.slice(0,6).map(m=>`<button class="dd-sort" data-dd-sort="${m[0]}" aria-label="按${m[1]}排序">${m[1]}<span class="fm-row-unit"> / ${m[2]==='CNY'?'亿元':'%'}</span>${state.sorts[view]?.key===m[0]?(state.sorts[view].direction==='desc'?' ↓':' ↑'):' ↕'}</button>`)],pageRows(grouped).map(row=>`<tr><td>${stockLabel(row)}</td><td>${view==='year'?row.period.slice(0,4)+'年':view==='quarter'?row.period.slice(0,4)+' Q'+Number(row.period.slice(5,7))/3:escape(row.period)}</td>${metrics.slice(0,6).map(([metric,,basis])=>{const item=row.cells[metric];return `<td>${item?cell(item.value,basis,row.computed?item.reason:item.verification_status==='verified'?null:'待核实',row.computed?(row.raw_ids?.[metric]?'financial:'+row.raw_ids[metric]:'calculation:'+row.security_id+':'+row.period+':'+metric):'financial:'+item.id):'<span class="fm-empty">—<small class="dv-sub">指标缺失</small></span>'}</td>`;}).join('')}</tr>`));
   }
   function renderDividends() {
     const f=filter();
     if(selectedView()==='plans') {
-      const rows=state.bundle.dividends.filter(r=>r.is_current&&(!f.stock||r.security_id===f.stock)&&(!f.year||String(r.fiscal_year)===f.year)&&(!f.stage||r.event_stage===f.stage)&&(!f.status||(r.amount_status==='verified'&&r.total_status==='verified'?'verified':'candidate')===f.status)).sort((a,b)=>b.report_period.localeCompare(a.report_period)||a.symbol.localeCompare(b.symbol));
-      table(['股票','所属报告期','方案阶段','税前每股分红 / 元','现金总额 / 亿元','批准日期','除权除息日','金额核实状态','核实时间','操作'],pageRows(rows).map(r=>`<tr><td>${stockLabel(r)}</td><td>${escape(r.report_period)}<small class="dv-sub">${r.fiscal_year}年度 · ${escape(r.plan_key||'方案标识待补')}</small></td><td>${escape(stages[r.event_stage])}</td><td>${cell(r.cash_dividend_per_share,'CNY/share',r.amount_status==='verified'?null:'待核实','dividend:'+r.id,4)}</td><td>${cell(r.cash_dividend_total,'CNY',r.cash_dividend_total==null?'缺失，需补齐':r.total_status==='verified'?null:'待核实','dividend:'+r.id)}</td><td>${escape(r.approval_date||'—')}</td><td>${escape(r.ex_date||'—')}</td><td>每股 ${status(r.amount_status)}<br>总额 ${status(r.total_status)}</td><td>${time(r.verified_at)}</td><td><button class="su-link" data-dd-open="dividend:${r.id}">详情</button></td></tr>`));
+      const rows=state.bundle.dividends.filter(r=>r.is_current&&(!f.stock||r.security_id===f.stock)&&withinYear(f,r.fiscal_year)&&(!f.stage||r.event_stage===f.stage)&&(!f.status||(r.amount_status==='verified'&&r.total_status==='verified'?'verified':'candidate')===f.status)).sort((a,b)=>b.report_period.localeCompare(a.report_period)||a.symbol.localeCompare(b.symbol));
+      table(['股票','所属报告期','方案阶段','税前每股分红 / 元','现金总额 / 亿元','批准日期','除权除息日','核实时间','操作'],pageRows(rows).map(r=>`<tr><td>${stockLabel(r)}</td><td>${escape(r.report_period)}<small class="dv-sub">${r.fiscal_year}年度 · ${escape(r.plan_key||'方案标识待补')}</small></td><td>${escape(stages[r.event_stage])}</td><td>${cell(r.cash_dividend_per_share,'CNY/share',r.amount_status==='verified'?null:'待核实','dividend:'+r.id,4)}</td><td>${cell(r.cash_dividend_total,'CNY',r.cash_dividend_total==null?'缺失，需补齐':r.total_status==='verified'?null:'待核实','dividend:'+r.id)}</td><td>${escape(r.approval_date||'—')}</td><td>${escape(r.ex_date||'—')}</td><td>${time(r.verification_time||r.verified_at)}</td><td><button class="su-link" data-dd-open="dividend:${r.id}">查看</button></td></tr>`));
     } else {
-      const rows=state.bundle.annual.filter(r=>(!f.stock||r.security_id===f.stock)&&(!f.year||String(r.fiscal_year)===f.year)&&(!f.complete||(r.status==='complete'?'complete':'pending')===f.complete)).sort((a,b)=>b.fiscal_year-a.fiscal_year||a.symbol.localeCompare(b.symbol));
-      table(['股票','报告年度','已实施 / 元/股','已批准未实施 / 元/股','全年每股分红','股息率','股利支付率','年度查全','最近确认','操作'],pageRows(rows).map(r=>{
-        const model=modelFor(r.security_id),values=model?.annual_rows?.find(y=>y.year===r.fiscal_year);
-        const amountValid=model?.valid.amount,profitValid=model?.valid.payout;
-        const missingReason=r.ready?'年度事项待确认':'等待年报';
-        const amountReason=amountValid?(values?.dividend_yield_issue||(!values?missingReason:'')):'待重算';
-        const payoutReason=profitValid?(values?.payout_issue||(!values?missingReason:'')):'待重算';
-        const partial=amountValid&&values&&r.status!=='complete'&&['implemented_dividend_status','approved_dividend_status'].some(key=>values[key]==='已核验')?'已核实部分':'';
-        const part=(key,statusKey)=>amountValid&&values?(values[statusKey]==='暂无记录'?'暂无记录':number(values[key],4)):`—<small class="dv-sub">${escape(amountReason||missingReason)}</small>`;
-        return `<tr><td>${stockLabel(r)}</td><td>${r.fiscal_year}</td><td>${part('implemented_dividend_per_share','implemented_dividend_status')}<small class="dv-sub">${partial}</small></td><td>${part('approved_dividend_per_share','approved_dividend_status')}</td><td>${number(amountValid?values?.last_year_dividend:null,4)}<small class="dv-sub">${escape(amountReason)}</small></td><td>${percent(amountValid?values?.dividend_yield:null)}<small class="dv-sub">${escape(amountReason)}</small></td><td>${percent(profitValid?values?.payout_ratio:null)}<small class="dv-sub">${escape(payoutReason)}</small></td><td>${r.status==='complete'?'已查全':r.ready?'待查全':'等待年报'}</td><td>${time(r.reviewed_at)}</td><td><button class="su-link" data-dd-open="annual:${r.security_id}:${r.fiscal_year}">查看 / 查全</button></td></tr>`;
+      const rows=state.bundle.annual.filter(r=>(!f.stock||r.security_id===f.stock)&&withinYear(f,r.fiscal_year)&&(!f.complete||(r.status==='complete'?'complete':'pending')===f.complete)).sort((a,b)=>b.fiscal_year-a.fiscal_year||a.symbol.localeCompare(b.symbol));
+      table(['股票','报告年度','已实施 / 元/股','已批准未实施 / 元/股','全年每股分红 / 元/股','全年分红金额 / 亿元','全年归母净利润 / 亿元','股利支付率 / %','年度查全','最近确认','操作'],pageRows(rows).map(r=>{
+        const model=modelFor(r.security_id),v=model?.annual_rows?.find(y=>y.year===r.fiscal_year);
+        const show=(key,quality,digits=2,scale=1,valid=model?.valid.amount)=>{
+          const reasons=valid&&v?(v.quality?.[quality]||[]):[{reason:'待重算'}];
+          return hint(number(valid?v?.[key]:null,digits,scale),reasons.map(i=>[i.plan_key,i.period,i.reason].filter(Boolean).join(' · ')));
+        };
+        return `<tr><td>${stockLabel(r)}</td><td>${r.fiscal_year}</td><td>${show('implemented_dividend_per_share','implemented',4)}</td><td>${show('approved_dividend_per_share','approved',4)}</td><td>${show('last_year_dividend','per_share',4)}</td><td>${show('cash_dividend_total','cash_total',2,1e8)}</td><td>${show('profit_value','profit',2,1e8,model?.valid.payout)}</td><td>${show('payout_ratio','payout',2,1,model?.valid.payout)}</td><td>${r.status==='complete'?'已查全':r.ready?'待查全':'等待年报'}</td><td>${time(r.reviewed_at)}</td><td><button class="su-link" data-dd-open="annual:${r.security_id}:${r.fiscal_year}">查看</button></td></tr>`;
       }));
     }
   }
   function renderMarket() {
     const daily=selectedView()==='daily',rows=state.market.items.filter(r=>daily?(!filter().source||r.m.source===filter().source):true);
     const headers=daily?['股票','交易日期','实际收盘 / 未复权','开盘 / 前复权','最高 / 前复权','最低 / 前复权','收盘 / 前复权','成交量 / 来源原值','来源']:['股票','交易日期','收盘 / 前复权','MA20','MA60','MA120','MA200','MA20斜率','MA60斜率','MA120斜率','MA200斜率','短期趋势','中期趋势','长期趋势'];
-    table(headers,rows.map((r,index)=>{const m=r.m,s=m.signal||{};return `<tr><td>${stockLabel(r)}</td><td><button class="su-link" data-dd-market="${state.market.items.indexOf(r)}">${escape(m.trade_date)}</button>${r.current?'':'<small class="dv-sub">最近完整版本，更新待完成</small>'}</td>${daily?`<td>${number(m.raw_close)}${m.raw_close==null?'<small class="dv-sub">实际收盘未取得</small>':''}</td>${['open','high','low','close'].map(k=>`<td>${number(m[k])}</td>`).join('')}<td>${number(m.volume)}<small class="dv-sub">${escape(m.volume_unit||'单位未确认')}</small></td><td>${escape(providerNames[m.source]||m.source)}</td>`:['close','ma20','ma60','ma120','ma200','ma20_slope_5d','ma60_slope_10d','ma120_slope_20d','ma200_slope_40d','short_trend','mid_trend','long_trend'].map(k=>`<td>${typeof s[k]==='string'?escape(s[k]):number(s[k])}${s[k]==null?`<small class="dv-sub">${escape(m.signal_reason||'缺少计算结果')}</small>`:''}</td>`).join('')}</tr>`;}));
+    headers.push('操作');
+    table(headers,rows.map((r,index)=>{const m=r.m,s=m.signal||{};return `<tr><td>${stockLabel(r)}</td><td><button class="su-link" data-dd-market="${state.market.items.indexOf(r)}">${escape(m.trade_date)}</button>${r.current?'':'<small class="dv-sub">最近完整版本，更新待完成</small>'}</td>${daily?`<td><button class="su-link" data-dd-market="${state.market.items.indexOf(r)}">${hint(number(m.raw_close),m.raw_close==null?['实际收盘未取得']:[])}</button></td>${['open','high','low','close'].map(k=>`<td>${k==='close'?`<button class="su-link" data-dd-market="${state.market.items.indexOf(r)}">${hint(number(m[k]),m[k]==null?['来源缺失']:[])}</button>`:hint(number(m[k]),m[k]==null?['来源缺失']:[])}</td>`).join('')}<td>${number(m.volume)}<small class="dv-sub">${escape(m.volume_unit||'单位未确认')}</small></td><td>${escape(providerNames[m.source]||m.source)}</td>`:['close','ma20','ma60','ma120','ma200','ma20_slope_5d','ma60_slope_10d','ma120_slope_20d','ma200_slope_40d','short_trend','mid_trend','long_trend'].map(k=>`<td>${hint(typeof s[k]==='string'?escape(s[k]):number(s[k]),s[k]==null?[m.signal_reason||'缺少计算结果']:[])}</td>`).join('')}<td><button class="su-link" data-dd-market="${state.market.items.indexOf(r)}">查看</button></td></tr>`;}));
     const p=state.pages['market:'+selectedView()]||0,total=state.market.total;
     root.querySelector('#dd-pages').innerHTML=`共 ${total} 条 <button data-dd-page-step="-1" ${p===0?'disabled':''}>上一页</button> ${p+1} / ${Math.max(1,Math.ceil(total/50))} <button data-dd-page-step="1" ${(p+1)*50>=total?'disabled':''}>下一页</button>`;
   }
@@ -256,11 +300,11 @@
     const f=filter();
     if(selectedView()==='overview') {
       const rows=state.bundle.overview.filter(r=>(!f.stock||r.security_id===f.stock)&&(!f.category||r.category===f.category)&&(!f.status||(f.status==='attention'?Boolean(r.error||r.consecutive_failures>0||['failed','backoff','ready','paused'].includes(r.state)):r.state===f.status)));
-      table(['股票','数据类别','已入库至','最近成功','更新情况','下次重试','操作'],pageRows(rows).map(r=>`<tr><td>${stockLabel(r)}</td><td>${categoryNames[r.category]}</td><td>${escape(r.database_latest_date||'—')}</td><td>${time(r.last_success_at)}</td><td>${escape(state.statusUnknown?'状态未知（上次'+(stateNames[r.state]||'未知')+'）':stateNames[r.state]||'状态未知')}<small class="su-status-note">${escape(r.error||'')}</small></td><td>${r.next_retry_at?time(r.next_retry_at):r.error?'未安排':'—'}</td><td><button class="su-link" data-dd-source-object="${r.security_id}:${r.category}">详情</button>${['failed','backoff','ready'].includes(r.state)?` <button class="su-retry" data-dd-retry="${r.security_id}:${r.category}">重试更新</button>`:''}</td></tr>`));
+      table(['股票','数据类别','已入库至','最近成功','更新情况','下次重试','操作'],pageRows(rows).map(r=>`<tr><td>${stockLabel(r)}</td><td>${categoryNames[r.category]}</td><td>${escape(r.database_latest_date||'—')}</td><td>${time(r.last_success_at)}</td><td>${hint(escape(state.statusUnknown?'状态未知':stateNames[r.state]||'状态未知'),r.error?[r.error]:[])}</td><td>${r.next_retry_at?time(r.next_retry_at):r.error?'未安排':'—'}</td><td><button class="su-link" data-dd-source-object="${r.security_id}:${r.category}">查看</button>${['failed','backoff','ready'].includes(r.state)?` <button class="su-retry" data-dd-retry="${r.security_id}:${r.category}">重试更新</button>`:''}</td></tr>`));
     } else {
       if(f.start&&f.end&&f.start>f.end){message('开始日期不能晚于结束日期。',true);return;}
       const rows=state.bundle.sources.filter(r=>{const day=r.fetched_at?time(r.fetched_at).slice(0,10):'';return (!f.stock||r.security_id===f.stock)&&(!f.category||r.category===f.category)&&(!f.source||r.source===f.source)&&(!f.start||day>=f.start)&&(!f.end||day<=f.end);}).sort((a,b)=>String(b.fetched_at).localeCompare(String(a.fetched_at))||a.id.localeCompare(b.id));
-      table(['股票','数据类别','报告期 / 交易日','来源','标题 / 接口类型','公告日期','抓取时间','操作'],pageRows(rows).map(r=>`<tr><td>${stockLabel(r)}</td><td>${categoryNames[r.category]}</td><td>${escape(r.period||'—')}</td><td>${escape(providerNames[r.source]||r.source)}</td><td><button class="su-title" data-dd-source="${r.id}:${r.category}">${escape(r.title||r.document_type)}</button><small class="dv-sub">${escape(r.document_type)}</small></td><td>${escape(r.announcement_date||'—')}</td><td>${time(r.fetched_at)}</td><td><button class="su-link" data-dd-source="${r.id}:${r.category}">详情</button></td></tr>`));
+      table(['股票','数据类别','报告期 / 交易日','来源','标题 / 接口类型','公告日期','抓取时间','操作'],pageRows(rows).map(r=>`<tr><td>${stockLabel(r)}</td><td>${categoryNames[r.category]}</td><td>${escape(r.period||'—')}</td><td>${escape(providerNames[r.source]||r.source)}</td><td><button class="su-title" data-dd-source="${r.id}:${r.category}">${escape(r.title||r.document_type)}</button><small class="dv-sub">${escape(r.document_type)}</small></td><td>${escape(r.announcement_date||'—')}</td><td>${time(r.fetched_at)}</td><td><button class="su-link" data-dd-source="${r.id}:${r.category}">查看</button></td></tr>`));
     }
   }
   function render() {
@@ -276,7 +320,7 @@
     detailController?.abort();state.detailSequence++;state.detail=null;state.form=null;drawer.close();
   }
   function drawerShell(title,subtitle,value,body,actions='') {
-    drawer.innerHTML=`<div class="fm-drawer"><div class="fm-drawer-head"><div><h2>${escape(title)}</h2><p>${escape(subtitle)}</p></div><div class="dd-detail-nav">${state.detail?.kind==='financial'||state.detail?.kind==='calculation'?`<button data-dd-previous ${state.index<=0||state.form?'disabled':''}>上一条</button><button data-dd-next ${state.index<0||state.index>=state.navigation.length-1||state.form?'disabled':''}>下一条</button>`:''}<button data-dd-close aria-label="关闭详情">关闭</button></div></div><div class="fm-value">${value}</div><div class="fm-actions">${actions}</div><div id="dd-form"></div><div class="fm-drawer-scroll">${body}</div><div id="dd-detail-error" role="alert" class="fm-form-error"></div></div>`;
+    drawer.innerHTML=`<div class="fm-drawer"><div class="fm-drawer-head"><div><h2>${escape(title)}</h2><p>${escape(subtitle)}</p></div><div class="dd-detail-nav">${actions}${['financial','calculation','dividend','annual','market'].includes(state.detail?.kind)?`<button data-dd-previous ${state.index<=0||state.form?'disabled':''}>上一条</button><button data-dd-next ${state.index<0||state.index>=state.navigation.length-1||state.form?'disabled':''}>下一条</button>`:''}<button data-dd-close aria-label="关闭详情">关闭</button></div></div><div class="fm-value">${value}</div><div id="dd-form"></div><div class="fm-drawer-scroll">${body}</div><div id="dd-detail-error" role="alert" class="fm-form-error"></div></div>`;
     if(!drawer.open)drawer.showModal();
   }
   function publishedFor(sid,category) {
@@ -291,6 +335,11 @@
     if(state.form||state.busy)return;
     detailController?.abort();detailController=new AbortController();
     const sequence=++state.detailSequence;
+    if(!keepNavigation&&['dividend','annual'].includes(kind)){
+      const snapshot=await api('/data/navigation?'+queryFor('dividend',state.views.dividend),undefined,detailController.signal);
+      if(sequence!==state.detailSequence)return;
+      state.navigation=snapshot.items;state.index=state.navigation.findIndex(e=>e.kind===kind&&e.id===id);
+    }
     state.detail={kind,id};
     drawerShell('正在读取详情','', '', '<p>正在读取…</p>');
     try {
@@ -357,23 +406,39 @@
   function renderFinancialDetail() {
     const d=state.detail,r=d.item,metric=metrics.find(m=>m[0]===r.metric_code);
     const original=r.is_current;
-    drawerShell(r.name+' · '+(metric?.[1]||r.metric_name),r.report_period+' · '+(bases[r.period_type]||r.period_type),`<strong>${escape(r.value??'—')}</strong><span>${unit(r.unit)}</span>${status(r.verification_status)}`,
+    drawerShell(r.name+' · '+(metric?.[1]||r.metric_name),r.symbol+' · '+r.report_period+' · '+(bases[r.period_type]||r.period_type),`<strong>${escape(r.value??'—')}</strong><span>${unit(r.unit)}</span>${status(r.verification_status)}`,
       facts([['入库原值',escape(r.value??'—')],['统计口径',escape(bases[r.period_type]||r.period_type)],['修订口径',escape(r.revision_basis||'未记录')],...(r.metric_code==='earnings_per_share'?[['加权平均股份分母',escape(r.weighted_average_shares||'未取得，保留财报披露值')]]:[]),['公告日期',escape(r.announcement_date||'—')],['入库时间',time(r.created_at)],['来源',escape(r.source_title||r.source||'未关联')],['来源链接',link(r.document_url,'原文')],['内容指纹',escape(r.content_hash||'未记录')],['采用依据',escape(r.evidence_title||'尚无关联核实记录')],['核实时间',time(r.verified_at)],['参考值',r.reference?escape(JSON.stringify(r.reference)):'尚无参考记录'],['发布采用',publishedFor(r.security_id,'financial')]])+'<h3>版本记录</h3>'+historyTable(d.history,'financial'),
-      original?`${r.verification_status==='verified'?'':'<button data-dd-form="confirm">确认当前值</button>'}<button class="secondary" data-dd-form="edit">编辑</button>`:'<span>历史版本只读</span>');
+      original?`${r.verification_status==='verified'?'':'<button data-dd-form="confirm">确认</button>'}<button class="secondary" data-dd-form="edit">编辑</button>`:'<span>历史版本只读</span>');
   }
   function renderDividendDetail() {
     const r=state.detail.item;
-    drawerShell(r.name+' · '+r.report_period,'分红金额',`<div><span>税前每股分红</span><strong>${number(r.cash_dividend_per_share,4)} 元/股</strong>${status(r.amount_status)}</div><div><span>税前现金总额</span><strong>${number(r.cash_dividend_total,2,1e8)} 亿元</strong>${status(r.total_status)}</div>`,
+    drawerShell(r.name,r.symbol+' · '+r.report_period+' · 分红金额',`<div><span>税前每股分红</span><strong>${number(r.cash_dividend_per_share,4)} 元/股</strong>${status(r.amount_status)}</div><div><span>税前现金总额</span><strong>${number(r.cash_dividend_total,2,1e8)} 亿元</strong>${status(r.total_status)}</div>`,
       '<section class="dv-review-section">'+facts([['核实范围','税前每股分红、税前现金总额'],['核实时间',time(r.verified_at)],['采用依据',escape(r.evidence_title||'未关联')]])+'</section><h3>方案与日期</h3>'+facts([['报告年度',r.fiscal_year],['方案标识',escape(r.plan_key||'待补齐')],['方案阶段',stages[r.event_stage]],['每10股送股',r.bonus_shares_per_share==null?'—':number(Number(r.bonus_shares_per_share)*10,6)],['每10股转增',r.transfer_shares_per_share==null?'—':number(Number(r.transfer_shares_per_share)*10,6)],['公告日期',escape(r.announcement_date||'—')],['批准日期',escape(r.approval_date||'—')],['批准依据',escape(r.approval_basis||'未取得')],['除权除息日',escape(r.ex_date||'—')],['现金发放日',escape(r.payment_date||'—')],['股份基准日',escape(r.share_basis_date||'—')],['来源',escape(r.source_title||r.source||'未关联')],['公告链接',link(r.document_url,'原文')],['发布采用',publishedFor(r.security_id,'amount')]])+'<h3>版本记录</h3>'+historyTable(state.detail.history,'dividend'),
-      r.is_current?`${r.amount_status==='verified'&&r.total_status==='verified'?'':`<button data-dd-form="confirm" ${r.cash_dividend_per_share==null||r.cash_dividend_total==null?'disabled':''}>确认当前值</button>`}<button class="secondary" data-dd-form="edit">编辑</button>`:'<span>历史版本只读</span>');
+      r.is_current?`${r.amount_status==='verified'&&r.total_status==='verified'?'':`<button data-dd-form="confirm" ${r.cash_dividend_per_share==null||r.cash_dividend_total==null?'disabled':''}>确认</button>`}<button class="secondary" data-dd-form="edit">编辑</button>`:'<span>历史版本只读</span>');
   }
   function renderAnnualDetail() {
     const r=state.detail.item,model=modelFor(r.security_id),value=model?.annual_rows?.find(y=>y.year===r.fiscal_year);
     const profit=state.detail.financial.find(f=>f.security_id===r.security_id&&f.report_period===r.fiscal_year+'-12-31'&&f.metric_code==='net_profit'&&f.period_type==='annual'&&f.is_current);
     const plans=state.detail.dividends.filter(p=>p.security_id===r.security_id&&p.fiscal_year===r.fiscal_year&&p.is_current);
-    drawerShell(r.name+' · '+r.fiscal_year+'年度','年度查全',`<strong>${r.status==='complete'?'已查全':r.ready?'待查全':'等待年报'}</strong>`,
-      facts([['未处理方案',r.unresolved],['实际行情日',escape(value?.quote_day||'未取得')],['年报利润事实版本',profit?escape(profit.id)+' · v'+profit.version:'未取得'],['年报利润原值 / 元',escape(profit?.value??'—')],['关联方案',plans.map(p=>`<button class="su-link" data-dd-open="dividend:${p.id}">${escape(p.plan_key||p.report_period)}</button>`).join('<br>')||'暂无方案记录'],['最近确认',time(r.reviewed_at)],['依据',escape(state.detail.sources.find(s=>s.source_document_id===r.source_document_id)?.title||'未关联')]]),
-      r.status!=='complete'?`<button data-dd-form="annual" ${!r.ready||r.unresolved?'disabled':''}>确认年度查全</button>`:'');
+    drawerShell(r.name,r.symbol+' · '+r.fiscal_year+'年度',`<strong>${r.status==='complete'?'已查全':r.ready?'待查全':'等待年报'}</strong>`,
+      facts([['全年每股分红 / 元/股',hint(number(model?.valid.amount?value?.last_year_dividend:null,4),(value?.quality?.per_share||[]).map(i=>i.reason))],
+      ['全年分红金额 / 亿元',hint(number(model?.valid.amount?value?.cash_dividend_total:null,2,1e8),(value?.quality?.cash_total||[]).map(i=>i.reason))],
+      ['全年归母净利润 / 亿元',number(model?.valid.payout?value?.profit_value:null,2,1e8)],
+      ['股利支付率',percent(model?.valid.payout?value?.payout_ratio:null)],
+      ['年度范围',value?.scope_status==='complete'?'已证实完整':'完整性未知'],
+      ['范围依据',escape((value?.scope_evidence_ids||[]).join('、')||'未关联完整范围依据')],
+      ['方案批准',value?.approval_status==='complete'?'已全部批准或实施':'尚未全部批准或实施'],
+      ['金额与利润质量',escape([...new Set(Object.values(value?.quality||{}).flat().map(i=>i.reason))].join('；')||'未记录异常')],
+      ['人工查全',r.status==='complete'?'已查全':'待查全'],
+      ['计算规则',escape(model?.calculation_version||'待重算')],['未处理方案',r.unresolved],['实际行情日',escape(value?.quote_day||'未取得')],['年报利润事实版本',profit?escape(profit.id)+' · v'+profit.version:'未取得'],['年报利润原值 / 元',escape(profit?.value??'—')],['关联方案',plans.map(p=>`<button class="su-link" data-dd-open="dividend:${p.id}">${escape(p.plan_key||p.report_period)}</button>`).join('<br>')||'暂无方案记录'],['最近确认',time(r.reviewed_at)],['依据',escape(state.detail.sources.find(s=>s.source_document_id===r.source_document_id)?.title||'未关联')]]),
+      r.status!=='complete'?`<button data-dd-form="annual" ${!r.ready||r.unresolved?'disabled title="请先补齐完整依据并处理该年度方案"':''}>年度查全</button>`:'');
+  }
+  function shiftDecimal(value,places){
+    const text=String(value??'').trim(),match=/^([+-]?)(\d+)(?:\.(\d+))?$/.exec(text);
+    if(!match)return text;
+    const digits=match[2]+(match[3]||''),point=match[2].length+places;
+    const result=point<=0?'0.'+'0'.repeat(-point)+digits:point>=digits.length?digits+'0'.repeat(point-digits.length):digits.slice(0,point)+'.'+digits.slice(point);
+    return canonical((match[1]==='-'?'-':'')+result);
   }
   function canonical(value) {return String(value??'').trim().replace(/^\+/,'').replace(/^(-?)0+(?=\d)/,'$1').replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,'');}
   function eligible(source, values) {
@@ -394,8 +459,8 @@
     drawer.querySelectorAll('.fm-actions button,.dd-detail-nav button:not([data-dd-close])').forEach(b=>b.disabled=true);
     drawer.querySelector('.dv-review-section')?.setAttribute('hidden','');
     let inputs='';
-    if(mode==='edit')inputs=d.kind==='financial'?`<label>入库值（${unit(r.unit)}）<input name="value" value="${escape(r.value)}" required inputmode="decimal"></label>`:`<label>税前每股分红（元/股）<input name="amount" value="${escape(r.cash_dividend_per_share??'')}" required inputmode="decimal"></label><label>税前现金总额（元）<input name="total" value="${escape(r.cash_dividend_total??'')}" required inputmode="decimal"></label>`;
-    if(mode==='annual')inputs='<label class="fm-ack"><input name="scope_checked" type="checkbox" required>已覆盖季度、中期、年终、特别分红及后续变更</label><label>全年结论<select name="conclusion"><option value="with_dividend">全年方案已查全，有现金分红</option><option value="zero" disabled>正式依据明确全年无现金分红</option></select></label><p id="dd-zero-reason">全年零分红须有已关联且覆盖全年的明确正式依据。</p>';
+    if(mode==='edit')inputs=d.kind==='financial'?`<label>入库值（${r.unit==='CNY'?'亿元':unit(r.unit)}）<input name="value" value="${escape(r.unit==='CNY'?shiftDecimal(r.value,-8):r.value)}" required inputmode="decimal"></label>`:`<label>税前每股分红（元/股）<input name="amount" value="${escape(r.cash_dividend_per_share??'')}" required inputmode="decimal"></label><label>税前现金总额（元）<input name="total" value="${escape(r.cash_dividend_total??'')}" required inputmode="decimal"></label>`;
+    if(mode==='annual')inputs='<label class="fm-ack"><input name="scope_checked" type="checkbox" required checked>已覆盖季度、中期、年终、特别分红及后续变更</label><label>全年结论<select name="conclusion"><option value="with_dividend">全年方案已查全，有现金分红</option><option value="zero" disabled>正式依据明确全年无现金分红</option></select></label><p id="dd-zero-reason">全年零分红须有已关联且覆盖全年的明确正式依据。</p>';
     const slot=drawer.querySelector('#dd-form');
     slot.innerHTML=`<form class="fm-form" id="dd-save-form">${inputs}<label>核实依据<select name="evidence_id" required><option value="">请选择</option>${d.sources.map(s=>`<option value="${s.source_document_id}">${escape(s.title||s.source_document_id)}</option>`).join('')}</select></label><p id="dd-evidence-record" class="fm-evidence-record"></p><button type="button" class="fm-link" data-dd-register>登记正式报告 / 公告</button><div id="dd-form-error" role="alert" class="fm-form-error"></div><div><button type="submit">${mode==='edit'?'保存并确认':mode==='annual'?'确认年度查全':'确认并标为已核实'}</button> <button type="button" data-dd-cancel>取消</button></div></form>`;
     updateEvidence();slot.querySelector('input,select')?.focus();
@@ -403,6 +468,7 @@
   function updateEvidence() {
     const form=drawer.querySelector('#dd-save-form');if(!form)return;
     const r=state.detail.item,values={value:form.elements.value?.value??r.value,amount:form.elements.amount?.value??r.cash_dividend_per_share,total:form.elements.total?.value??r.cash_dividend_total};
+    if(state.detail.kind==='financial'&&r.unit==='CNY'&&form.elements.value)values.value=shiftDecimal(values.value,8);
     const picker=form.elements.evidence_id;
     for(const option of [...picker.options].slice(1)){const source=state.detail.sources.find(s=>s.source_document_id===option.value);option.disabled=!eligible(source,values);}
     if(picker.selectedOptions[0]?.disabled)picker.value='';
@@ -414,6 +480,7 @@
   async function submitForm(form) {
     if(state.busy||!form.reportValidity())return;
     const d=state.detail,r=d.item,values=Object.fromEntries(new FormData(form)),sequence=state.detailSequence,navigation=[...state.navigation];
+    if(d.kind==='financial'&&r.unit==='CNY'&&values.value!==undefined){if(!/^[+-]?\d+(?:\.\d{1,14})?$/.test(values.value)){form.querySelector('#dd-form-error').textContent='亿元金额最多14位小数。';return;}values.value=shiftDecimal(values.value,8);}
     const body={...values,request_id:state.form.request_id,id:r.id,version:r.version,mode:state.form.mode};
     if(d.kind==='annual'){Object.assign(body,{security_id:r.security_id,year:r.fiscal_year,scope_checked:values.scope_checked==='on'});}
     state.busy=true;updateEvidence();form.querySelectorAll('button').forEach(b=>b.disabled=true);
@@ -431,7 +498,7 @@
       if(result.unchanged)message('金额未变化。');else message('已保存核实结果，计算按当前输入更新。');
       const id=result.item?.id||result.id||d.id;
       state.navigation=navigation;
-      if(d.kind==='financial'&&id!==originalId)state.navigation=state.navigation.map(entry=>entry.id===originalId?{...entry,id}:entry);
+      if(['financial','dividend'].includes(d.kind)&&id!==originalId)state.navigation=state.navigation.map(entry=>entry.id===originalId?{...entry,id}:entry);
       state.busy=false;
       await openRecord(d.kind,id,true);
     } catch(error){form.querySelector('#dd-form-error').textContent=friendly(error);}
@@ -453,17 +520,19 @@
       form.querySelector('#dd-register-form').remove();updateEvidence();
     } catch(error){form.querySelector('#dd-form-error').textContent=friendly(error);}
   }
-  async function openSourceObject(key,restore=false) {
+  async function openSourceObject(key,restore=false,keepNavigation=false) {
     const [sid,category]=key.split(':'),r=state.bundle.overview.find(o=>o.security_id===sid&&o.category===category)||(sourceContext?.key===key?sourceContext.record:null);
-    if(!r)return;
+    const opening=state.sourceSequence=(state.sourceSequence||0)+1;
+    if(!restore&&!keepNavigation){try{const snapshot=await api('/data/navigation?'+queryFor('sources','overview'));if(opening!==state.sourceSequence)return;sourceNavigation=snapshot.items;}catch(error){message(friendly(error),true);return;}}
+    sourceIndex=sourceNavigation.findIndex(e=>e.id===key);
     const previous=restore?sourceContext:null;
     sourceContext={key,kind:'overview',top:previous?.top||0,expanded:previous?.expanded||[]};
-    renderSourceObject(r,[],true);
-    try {const detail=await api('/data/source?'+new URLSearchParams({security_id:sid,category}));if(sourceContext?.key!==key||sourceContext?.kind!=='overview'||!modal.open)return;sourceContext.record=detail.overview;sourceContext.sources=detail.sources;sourceContext.latest_period=detail.latest_period;renderSourceObject(detail.overview,detail.jobs);}
+    renderSourceObject(r||{...state.bundle.stocks.find(s=>s.security_id===sid),security_id:sid,category,state:'pending'},[],true);
+    try {const detail=await api('/data/source?'+new URLSearchParams({security_id:sid,category}));if(opening!==state.sourceSequence||sourceContext?.key!==key||sourceContext?.kind!=='overview'||!modal.open)return;sourceContext.record=detail.overview;sourceContext.sources=detail.sources;sourceContext.latest_period=detail.latest_period;renderSourceObject(detail.overview,detail.jobs);}
     catch(error){if(modal.open&&sourceContext?.key===key&&sourceContext?.kind==='overview')modal.querySelector('.su-modal-body')?.insertAdjacentHTML('beforeend',`<p role="alert">更新历史读取失败，可关闭后重试。</p>`);}
   }
-  function sourceShell(title,body,actions='') {
-    modal.innerHTML=`<div class="su-modal-frame"><header class="su-modal-head"><h2>${escape(title)}</h2><button class="su-close" data-dd-source-close aria-label="关闭来源详情">×</button></header><div class="su-modal-body">${body}</div><footer class="su-modal-foot">${actions}<button class="su-retry" data-dd-source-close>关闭</button></footer></div>`;
+  function sourceShell(title,body,actions='',subtitle='') {
+    modal.innerHTML=`<div class="su-modal-frame"><header class="su-modal-head"><div><h2>${escape(title)}</h2><small class="dv-sub">${escape(subtitle)}</small></div><div class="su-footer-actions">${actions}<button class="su-button" data-dd-source-previous ${sourceIndex<=0?'disabled':''}>上一条</button><button class="su-button" data-dd-source-next ${sourceIndex<0||sourceIndex>=sourceNavigation.length-1?'disabled':''}>下一条</button><button class="su-close" data-dd-source-close aria-label="关闭来源详情">×</button></div></header><div class="su-modal-body">${body}</div><footer class="su-modal-foot"><span id="dd-source-related"></span><button class="su-retry" data-dd-source-close>关闭</button></footer></div>`;
     if(!modal.open)modal.showModal();
   }
   function renderSourceObject(r,jobs,loading=false) {
@@ -472,21 +541,32 @@
     const sourceLinks=sourceContext?.sources||[];
     const errorText=[r.name,r.symbol,categoryNames[r.category],r.adopted_source,r.last_attempt_at,r.last_success_at,r.database_latest_date,r.consecutive_failures,r.next_retry_at||'未安排',r.error].join('\n');
     const history=loading?'<p>正在读取执行历史…</p>':jobs.map(j=>`<details data-dd-history="${j.job_id}"><summary>${time(j.started_at||j.requested_at)} · ${escape(({running:'执行中',queued:'等待执行',succeeded:'成功',failed:'失败',partial:'部分成功',skipped:'无变化',expired:'超时'})[j.state]||'结果未知')} · ${j.operation==='check'?'连接检查 · ':''}${j.trigger_type==='retry'?'重试':j.trigger_type==='schedule'?'定时':'手动'}</summary>${facts([['开始时间',time(j.started_at)],['结束时间',time(j.finished_at)],['返回条数',j.result?.rows_received??'—'],['变更条数',j.result?.rows_changed??'—'],['最早受影响日期',escape(j.result?.first_affected_date||'—')],['处理说明',escape(j.error||j.result?.error||j.result?.message||'未记录')],['本次来源',(j.result?.source_ids||[]).map(id=>sourceLinks.find(s=>s.id===id)).filter(Boolean).map(s=>`<button class="su-link" data-dd-source="${s.id}:${s.category}">${escape(s.title)}</button>`).join('<br>')||'本次未取得新来源记录']])}</details>`).join('')||'<p>暂无该对象的独立执行记录。</p>';
-    sourceShell(r.name+' · '+categoryNames[r.category],`<div class="su-detail-grid"><section class="su-current"><h3>当前数据</h3>${facts([['更新状态',escape(stateNames[r.state]||'状态未知')],['已入库至',escape(r.database_latest_date||'—')],['最近成功',time(r.last_success_at)],['已知来源至',escape(sourceContext?.latest_period||'未知')],['最近尝试',time(r.last_attempt_at)],['使用来源',escape(providerNames[r.adopted_source]||r.adopted_source||'未记录')],['连续失败',r.consecutive_failures??0],['下次重试',r.next_retry_at?time(r.next_retry_at):'未安排']])}</section><section class="su-detail-main"><h3>影响与处理方式</h3><p>${escape(r.error||'已保存的数据与核实状态可分别查看。')}</p>${r.state==='paused'?'<p>请在该来源已有的账号或授权入口恢复后检查连接。</p>':''}<button class="su-link" data-dd-related="${key}:${r.database_latest_date||''}">查看${categoryNames[r.category]}数据</button><h3>更新历史</h3>${history}</section></div>${r.error?`<textarea id="dd-error-copy" hidden readonly>${escape(errorText)}</textarea>`:''}`,`${retry?`<button class="su-retry" data-dd-retry="${key}">重试更新</button>`:''}${r.state==='running'?'<button class="su-retry" disabled>正在更新</button>':''}${check?`<button class="su-retry" data-dd-check="${key}" ${r.active_operation==='check'?'disabled':''}>${r.active_operation==='check'?'检查中':'检查连接状态'}</button>`:''}${r.error?'<button class="su-retry" data-dd-copy>复制错误说明</button>':''}`);
+    sourceShell(r.name,`<div class="su-detail-grid"><section class="su-current"><h3>当前数据</h3>${facts([['更新状态',escape(stateNames[r.state]||'状态未知')],['已入库至',escape(r.database_latest_date||'—')],['最近成功',time(r.last_success_at)],['已知来源至',escape(sourceContext?.latest_period||'未知')],['最近尝试',time(r.last_attempt_at)],['使用来源',escape(providerNames[r.adopted_source]||r.adopted_source||'未记录')],['连续失败',r.consecutive_failures??0],['下次重试',r.next_retry_at?time(r.next_retry_at):'未安排']])}</section><section class="su-detail-main"><h3>影响与处理方式</h3><p>${escape(r.error||'已保存的数据与核实状态可分别查看。')}</p>${r.state==='paused'?'<p>请在该来源已有的账号或授权入口恢复后检查连接。</p>':''}<button class="su-link" data-dd-related="${key}:${r.database_latest_date||''}">查看${categoryNames[r.category]}数据</button><h3>更新历史</h3>${history}</section></div>${r.error?`<textarea id="dd-error-copy" hidden readonly>${escape(errorText)}</textarea>`:''}`,`${retry?`<button class="su-retry" data-dd-retry="${key}">重试更新</button>`:''}${r.state==='running'?'<button class="su-retry" disabled>正在更新</button>':''}${check?`<button class="su-retry" data-dd-check="${key}" ${r.active_operation==='check'?'disabled':''}>${r.active_operation==='check'?'检查中':'检查连接状态'}</button>`:''}${r.error?'<button class="su-retry" data-dd-copy>复制错误说明</button>':''}`,r.symbol+' · '+categoryNames[r.category]+' · '+(stateNames[r.state]||'状态未知'));
+    const relatedAction=modal.querySelector('[data-dd-related]');if(relatedAction)modal.querySelector('#dd-source-related').append(relatedAction);
     if(sourceContext){modal.querySelector('.su-modal-body').scrollTop=sourceContext.top;sourceContext.expanded.forEach(id=>modal.querySelector(`[data-dd-history="${id}"]`)?.setAttribute('open',''));}
   }
-  async function openSource(id) {
+  async function openSource(id,keepNavigation=false) {
     const [recordId,category]=id.split(':');
     const context=sourceContext,sequence=state.sequence,sourceSequence=state.sourceSequence=(state.sourceSequence||0)+1;
     let source;
     try {const result=await api('/data/source-record?'+new URLSearchParams({id:recordId,category}));if(sourceContext!==context||sequence!==state.sequence||sourceSequence!==state.sourceSequence||!state.visible||!state.loggedIn)return;source=result.item;if(!source)throw new Error('missing');}
     catch(error){message('来源详情读取失败，请重试。',true);return;}
+    if(!keepNavigation){
+      if(modal.open&&sourceContext?.kind==='overview'){
+        sourceNavigationParent={items:sourceNavigation,index:sourceIndex};
+        sourceNavigation=(sourceContext.sources||[]).map(s=>({kind:'source',id:s.id+':'+s.category}));
+      }else if(!sourceContext){
+        const snapshot=await api('/data/navigation?'+queryFor('sources','records'));if(sourceSequence!==state.sourceSequence)return;sourceNavigation=snapshot.items;
+      }
+    }
+    sourceIndex=sourceNavigation.findIndex(e=>e.id===id);
     if(modal.open&&sourceContext?.kind==='overview'){
       sourceContext.top=modal.querySelector('.su-modal-body').scrollTop;
       sourceContext.expanded=[...modal.querySelectorAll('details[open][data-dd-history]')].map(d=>d.dataset.ddHistory);
     } else if(!modal.open) sourceContext=null;
     if(sourceContext)sourceContext.kind='source';
-    sourceShell(source.title||'来源记录',`${sourceContext?'<button class="su-link su-back" data-dd-source-back>返回更新详情</button>':''}${facts([['股票',stockLabel(source)],['数据类别',categoryNames[source.category]],['报告期 / 交易日',escape(source.period||'—')],['来源',escape(providerNames[source.source]||source.source)],['公告日期',escape(source.announcement_date||'—')],['抓取时间',time(source.fetched_at)],['原文链接',link(source.document_url,'查看原文')]])}<h3>关联数据</h3><pre class="dd-pre">${escape(JSON.stringify(source.associated_data||[],null,2))}</pre><details><summary>取数信息</summary>${facts([['记录编号',escape(source.id)],['内容指纹',escape(source.content_hash||'未记录')],['取数参数',`<pre class="dd-pre">${escape(JSON.stringify(source.request_params||{},null,2))}</pre>`]])}</details>`);
+    sourceShell(source.name||'来源记录',`${sourceContext?'<button class="su-link su-back" data-dd-source-back>返回更新详情</button>':''}${facts([['标题',escape(source.title||source.document_type)],['股票',stockLabel(source)],['数据类别',categoryNames[source.category]],['报告期 / 交易日',escape(source.period||'—')],['来源',escape(providerNames[source.source]||source.source)],['公告日期',escape(source.announcement_date||'—')],['抓取时间',time(source.fetched_at)],['原文链接',link(source.document_url,'查看原文')]])}<h3>关联数据</h3><pre class="dd-pre">${escape(JSON.stringify(source.associated_data||[],null,2))}</pre><details><summary>取数信息</summary>${facts([['记录编号',escape(source.id)],['内容指纹',escape(source.content_hash||'未记录')],['取数参数',`<pre class="dd-pre">${escape(JSON.stringify(source.request_params||{},null,2))}</pre>`]])}</details>`,'',[source.symbol,source.period,categoryNames[source.category]].filter(Boolean).join(' · '));
+    if(source.period)modal.querySelector('#dd-source-related').innerHTML=`<button class="su-link" data-dd-related="${source.security_id}:${source.category}:${source.period}">查看${categoryNames[source.category]}数据</button>`;
   }
   async function sourceAction(key,check=false,button) {
     if(button?.disabled)return;if(button)button.disabled=true;
@@ -495,31 +575,48 @@
       const result=await api(check?'/data/check':'/data/retry',{security_id,category});
       await load(true);
       message(result.dispatch_error||'请求已受理，执行结果以任务记录为准。',Boolean(result.dispatch_error));
-      if(modal.open&&sourceContext?.key===key)await openSourceObject(key,true);
+      if(modal.open&&sourceContext?.key===key&&sourceContext.kind==='overview')await openSourceObject(key,true);
     } catch(error){message(friendly(error),true);}finally{if(button)button.disabled=false;}
   }
+  async function openMarket(id,keepNavigation=false){
+    const sequence=++state.detailSequence,[sid,day]=id.split(':');
+    if(!keepNavigation){const nav=await api('/data/navigation?'+queryFor('market',state.views.market));if(sequence!==state.detailSequence)return;state.navigation=nav.items;}
+    state.index=state.navigation.findIndex(e=>e.kind==='market'&&e.id===id);
+    const result=await api('/data/market?'+new URLSearchParams({security_id:sid,start:day,end:day,page:'0'}));
+    if(sequence!==state.detailSequence||!state.loggedIn)return;
+    const r=result.items[0];if(!r)return;const m=r.m;
+    await loadContext(sid,day);if(sequence!==state.detailSequence)return;
+    state.detail={kind:'market',id,item:r};
+    drawerShell(r.name,r.symbol+' · '+m.trade_date+' · 行情与计算结果',`<strong>${number(m.raw_close)}</strong><span>实际收盘 · 未复权</span><strong>${number(m.close)}</strong><span>收盘 · 前复权</span>`,facts([['实际收盘价来源',escape(providerNames[m.raw_close_source]||m.raw_close_source||'未取得')],['前复权价格来源',escape(providerNames[m.source]||m.source||'未取得')],['复权方式',escape(m.adjustment_method||'未记录')],['复权基准日',escape(m.adjustment_basis_date||'未记录')],['成交量来源原值',escape(m.volume??'—')],['成交量单位',escape(m.volume_unit||'未确认')],['来源更新时间',time(m.source_updated_at)],['入库时间',time(m.created_at)],['最近更新时间',time(m.updated_at)],['计算规则版本',escape(m.signal?.calculation_version||'未记录')],['计算时间',time(m.signal?.created_at)],...['ma20','ma60','ma120','ma200'].map(k=>[k.toUpperCase(),hint(number(m.signal?.[k]),m.signal?.[k]==null?[m.signal_reason||'缺少计算结果']:[])]),['计算结果',`<pre class="dd-pre">${escape(JSON.stringify(m.signal||{},null,2))}</pre>`],['发布采用',publishedFor(r.security_id,'market')]]))
+  }
   function related(key) {
-    const [sid,category,period]=key.split(':');modal.close();state.tab=category==='financial'?'financial':category==='dividend'?'dividend':'market';
-    state.filters[state.tab]=category==='financial'?{stock:sid,year:period.slice(0,4)}:category==='dividend'?{stock:sid,year:period.slice(0,4)}:{stock:sid,start:period||'',end:period||''};
+    const [sid,category,period]=key.split(':');if(!period){message('尚无已保存的关联期间。',true);return;}modal.close();state.tab=category==='financial'?'financial':category==='dividend'?'dividend':'market';
+    state.filters[state.tab]=category==='financial'?{stock:sid,year_from:period.slice(0,4),year_to:period.slice(0,4)}:category==='dividend'?{stock:sid,year_from:period.slice(0,4),year_to:period.slice(0,4)}:{stock:sid,start:period||'',end:period||''};
     state.views[state.tab]=category==='financial'?'metric':category==='dividend'?'plans':'daily';state.pages[state.tab+':'+selectedView()]=0;load();
   }
   nav.addEventListener('click',event=>{const button=event.target.closest('[data-dd-page]');if(button)showPage(button.dataset.ddPage==='data');});
   root.addEventListener('change',event=>{
+    if(event.target.matches('.report-year-input')){
+      const error=window.TrendReportYears.error(root,'dd');if(error){message(error,true);return;}
+      filter().year_from=root.querySelector('#dd-year-start').value;filter().year_to=root.querySelector('#dd-year-end').value;
+      state.pages[state.tab+':'+selectedView()]=0;load();return;
+    }
     const input=event.target.closest('[data-dd-filter]');if(!input)return;
     filter()[input.dataset.ddFilter]=input.type==='checkbox'?input.checked:input.value;state.pages[state.tab+':'+selectedView()]=0;load();
   });
   root.addEventListener('click',async event=>{
     const b=event.target.closest('button');if(!b||b.disabled)return;
-    if(b.dataset.ddTab){state.tab=b.dataset.ddTab;closeDrawer();modal.close();load();}
+    if(b.dataset.ddSort){const view=selectedView(),prior=state.sorts[view];state.sorts[view]={key:b.dataset.ddSort,direction:prior?.key===b.dataset.ddSort&&prior.direction==='desc'?'asc':'desc'};state.pages['financial:'+view]=0;load();}
+    else if(b.dataset.ddTab){state.tab=b.dataset.ddTab;closeDrawer();modal.close();load();}
     else if(b.dataset.ddView){state.views[state.tab]=b.dataset.ddView;load();}
-    else if(b.hasAttribute('data-dd-reset')){state.filters[state.tab]=state.tab==='market'?marketRange():{};state.pages[state.tab+':'+selectedView()]=0;load();}
+    else if(b.hasAttribute('data-dd-reset')){state.filters[state.tab]=state.tab==='market'?marketRange():['financial','dividend'].includes(state.tab)?yearRange():{};state.pages[state.tab+':'+selectedView()]=0;load();}
     else if(b.hasAttribute('data-dd-refresh')){state.calculationRequested=new Set();load(false,true);}
     else if(b.dataset.ddPageStep){const key=state.tab+':'+selectedView();state.pages[key]=(state.pages[key]||0)+Number(b.dataset.ddPageStep);load();}
     else if(b.dataset.ddOpen){const [kind,...id]=b.dataset.ddOpen.split(':');openRecord(kind,id.join(':'));}
     else if(b.dataset.ddSourceObject)openSourceObject(b.dataset.ddSourceObject);
     else if(b.dataset.ddSource)openSource(b.dataset.ddSource);
     else if(b.dataset.ddRetry)sourceAction(b.dataset.ddRetry,false,b);
-    else if(b.dataset.ddMarket){const r=state.market.items[Number(b.dataset.ddMarket)],m=r.m;try{await loadContext(r.security_id,m.trade_date);}catch(_){/* Publication stays unassociated when current status is unknown. */state.bundle.models=state.bundle.models.filter(model=>model.security_id!==r.security_id);}if(!state.loggedIn||state.tab!=='market')return;state.detail={kind:'market',item:r};drawerShell(r.name+' · '+m.trade_date,'行情与计算结果',`<strong>${number(m.raw_close)}</strong><span>实际收盘 · 未复权</span><strong>${number(m.close)}</strong><span>收盘 · 前复权</span>`,facts([['实际收盘价来源',escape(providerNames[m.raw_close_source]||m.raw_close_source||'未取得')],['前复权价格来源',escape(providerNames[m.source]||m.source||'未取得')],['复权方式',escape(m.adjustment_method||'未记录')],['复权基准日',escape(m.adjustment_basis_date||'未记录')],['成交量来源原值',escape(m.volume??'—')],['成交量单位',escape(m.volume_unit||'未确认')],['来源更新时间',time(m.source_updated_at)],['入库时间',time(m.created_at)],['最近更新时间',time(m.updated_at)],['计算规则版本',escape(m.signal?.calculation_version||'未记录')],['计算时间',time(m.signal?.created_at)],['计算结果',`<pre class="dd-pre">${escape(JSON.stringify(m.signal||{},null,2))}</pre>`],['发布采用',publishedFor(r.security_id,'market')]]));}
+    else if(b.dataset.ddMarket)openMarket(state.market.items[Number(b.dataset.ddMarket)].security_id+':'+state.market.items[Number(b.dataset.ddMarket)].m.trade_date);
   });
   drawer.addEventListener('submit',event=>{if(event.target.id==='dd-save-form'){event.preventDefault();submitForm(event.target);}});
   drawer.addEventListener('input',updateEvidence);drawer.addEventListener('change',updateEvidence);
@@ -528,7 +625,7 @@
     if(b.hasAttribute('data-dd-close')){if(state.form){state.form=null;closeDrawer();}else closeDrawer();}
     else if(b.dataset.ddForm)openForm(b.dataset.ddForm);
     else if(b.hasAttribute('data-dd-cancel')){state.form=null;state.detail.kind==='financial'?renderFinancialDetail():state.detail.kind==='dividend'?renderDividendDetail():renderAnnualDetail();}
-    else if(b.hasAttribute('data-dd-next')||b.hasAttribute('data-dd-previous')){if(state.form)return;state.index+=b.hasAttribute('data-dd-next')?1:-1;const entry=state.navigation[state.index];if(entry)openRecord(entry.kind,entry.id,true);}
+    else if(b.hasAttribute('data-dd-next')||b.hasAttribute('data-dd-previous')){if(state.form)return;state.index+=b.hasAttribute('data-dd-next')?1:-1;const entry=state.navigation[state.index];if(entry){if(entry.kind==='market')openMarket(entry.id,true);else openRecord(entry.kind,entry.id,true);}}
     else if(b.hasAttribute('data-dd-register'))registerEvidence();
     else if(b.hasAttribute('data-dd-register-save'))saveEvidence();
     else if(b.dataset.ddOpen){const [kind,...id]=b.dataset.ddOpen.split(':');openRecord(kind,id.join(':'));}
@@ -538,7 +635,8 @@
     const b=event.target.closest('button');if(!b||b.disabled)return;
     if(b.hasAttribute('data-dd-source-close')){state.sourceSequence=(state.sourceSequence||0)+1;modal.close();sourceContext=null;}
     else if(b.dataset.ddSource)openSource(b.dataset.ddSource);
-    else if(b.hasAttribute('data-dd-source-back'))openSourceObject(sourceContext.key,true);
+    else if(b.hasAttribute('data-dd-source-back')){if(sourceNavigationParent){sourceNavigation=sourceNavigationParent.items;sourceIndex=sourceNavigationParent.index;sourceNavigationParent=null;}openSourceObject(sourceContext.key,true);}
+    else if(b.hasAttribute('data-dd-source-next')||b.hasAttribute('data-dd-source-previous')){sourceIndex+=b.hasAttribute('data-dd-source-next')?1:-1;const entry=sourceNavigation[sourceIndex];if(entry){if(entry.kind==='overview')openSourceObject(entry.id,false,true);else openSource(entry.id,true);}}
     else if(b.dataset.ddRetry)sourceAction(b.dataset.ddRetry,false,b);
     else if(b.dataset.ddCheck)sourceAction(b.dataset.ddCheck,true,b);
     else if(b.dataset.ddRelated)related(b.dataset.ddRelated);

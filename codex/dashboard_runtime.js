@@ -135,9 +135,10 @@
     const fallback = (type === "index" ? indices : stocks).find(item => item.name === asset.name) || {};
     const assessment = asset.fundamental_assessment || {};
     const delayed = asset.data_status === "delayed";
+    const unavailable = delayed && !asset.price_available;
     // API payload is authoritative: missing fields must not inherit fabricated Mock values.
-    const currentNumber = value => delayed ? null : numberOr(value);
-    const currentText = (value, unavailable = "数据延迟") => delayed ? unavailable : value || "数据不足";
+    const currentNumber = value => unavailable ? null : numberOr(value);
+    const currentText = (value, fallbackText = "数据延迟") => unavailable ? fallbackText : value || "数据不足";
     return {
       ...fallback,
       name: asset.name || fallback.name || asset.symbol,
@@ -147,28 +148,28 @@
       dataIssue: asset.data_issue || null,
       lastValidDate: asset.last_valid_trade_date || null,
       close: currentNumber(asset.close),
-      day: delayed ? null : returnPercent(asset.daily_return),
+      day: unavailable ? null : returnPercent(asset.daily_return),
       pe: currentNumber(asset.pe),
-      pep: delayed ? null : numberOr(asset.pe_percentile),
+      pep: unavailable ? null : numberOr(asset.pe_percentile),
       value: currentText(asset.valuation_status),
-      advice: delayed && type === "stock" ? null : currentText(asset.investment_advice, "暂不判断"),
-      status: delayed && type === "stock" ? null : currentText(asset.overall_status),
-      short: delayed && type === "stock" ? null : currentText(asset.short_trend),
-      mid: delayed && type === "stock" ? null : currentText(asset.mid_trend),
-      long: delayed && type === "stock" ? null : currentText(asset.long_trend),
-      ytd: delayed ? null : returnPercent(asset.return_ytd),
-      w: delayed ? null : returnPercent(asset.return_1w),
-      m: delayed ? null : returnPercent(asset.return_1m),
-      y: delayed ? null : returnPercent(asset.return_1y),
-      y3: delayed ? null : returnPercent(asset.return_3y),
-      y3Total: delayed ? null : returnPercent(asset.total_return_3y),
-      totalReturnStatus: escapeHtml(delayed ? "数据延迟" : asset.total_return_3y_status || "数据不足"),
+      advice: unavailable && type === "stock" ? null : currentText(asset.investment_advice, "暂不判断"),
+      status: unavailable && type === "stock" ? null : currentText(asset.overall_status),
+      short: unavailable && type === "stock" ? null : currentText(asset.short_trend),
+      mid: unavailable && type === "stock" ? null : currentText(asset.mid_trend),
+      long: unavailable && type === "stock" ? null : currentText(asset.long_trend),
+      ytd: unavailable ? null : returnPercent(asset.return_ytd),
+      w: unavailable ? null : returnPercent(asset.return_1w),
+      m: unavailable ? null : returnPercent(asset.return_1m),
+      y: unavailable ? null : returnPercent(asset.return_1y),
+      y3: unavailable ? null : returnPercent(asset.return_3y),
+      y3Total: unavailable ? null : returnPercent(asset.total_return_3y),
+      totalReturnStatus: escapeHtml(unavailable ? "数据延迟" : asset.total_return_3y_status || "数据不足"),
       ma120: currentNumber(asset.ma120),
       ma200: currentNumber(asset.ma200),
-      s120: delayed ? null : returnPercent(asset.ma120_slope_20d),
-      s200: delayed ? null : returnPercent(asset.ma200_slope_40d),
+      s120: unavailable ? null : returnPercent(asset.ma120_slope_20d),
+      s200: unavailable ? null : returnPercent(asset.ma200_slope_40d),
       div: numberOr(asset.last_year_dividend),
-      yield: delayed ? null : numberOr(asset.dividend_yield),
+      yield: unavailable ? null : numberOr(asset.dividend_yield),
       dividendFiscalYear: asset.dividend_fiscal_year || null,
       dividendReferenceIssue: asset.dividend_reference_issue || null,
       implementedDividend: asset.implemented_dividend_per_share, approvedDividend: asset.approved_dividend_per_share,
