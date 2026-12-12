@@ -7,8 +7,9 @@ import json
 import os
 
 from .assets import active_assets, security_id
-from .quarterly import build_quarterly, _decimal, _source, METRICS
+from .quarterly import build_quarterly, _dividend_year, _decimal, _source, METRICS
 from .annual_maintenance import annual_maintenance
+from .dividends import reviewed_annual_dividend_summary
 from .ingestion import CALCULATION_VERSION
 
 DATA_VERSION = 'data-details-v2'
@@ -92,8 +93,19 @@ def build_detail_model(facts, events, documents, reviews, prices, signals):
     for year in years:
         profit = next((row for row in current if str(row['report_period']) == f'{year}-12-31'
                        and row['metric_code'] == 'net_profit' and row['period_type'] == 'annual'), None)
-        annual_rows.append({**annual_maintenance(year, events, documents, profit, review_map.get(year)),
-                            'quote_day': quote_day, 'close': close})
+        verified_profit = _decimal(profit.get('value')) if profit and profit.get('verification_status') == 'verified' else None
+        legacy_annual = _dividend_year(year, events, review_map.get(year), verified_profit)
+        review = review_map.get(year) or {}
+        legacy = reviewed_annual_dividend_summary(events, review.get('status') == 'complete' and bool(review.get('source_document_id')),
+                                                 legacy_annual, quote_day or str(datetime.now(timezone.utc).date()), close, year)
+        maintenance = annual_maintenance(year, events, documents, profit, review)
+        annual_rows.append({'year': year, **legacy, 'payout_ratio': legacy_annual.get('payout_ratio'),
+                            'payout_issue': legacy_annual.get('payout_issue'),
+                            'profit_id': profit.get('financial_fact_id') if profit else None,
+                            'profit_value': profit.get('value') if profit else None,
+                            'profit_version': profit.get('version') if profit else None,
+                            'quote_day': quote_day, 'close': close,
+                            'maintenance': {**maintenance, 'quote_day': quote_day, 'close': close}})
     signal_map = {str(row['trade_date']): row for row in signals}
     market = []
     for price in prices:

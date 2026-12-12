@@ -279,7 +279,7 @@ window.TrendReportYears=(()=>{
     } else {
       const rows=state.bundle.annual.filter(r=>(!f.stock||r.security_id===f.stock)&&withinYear(f,r.fiscal_year)&&(!f.complete||(r.status==='complete'?'complete':'pending')===f.complete)).sort((a,b)=>b.fiscal_year-a.fiscal_year||a.symbol.localeCompare(b.symbol));
       table(['股票','报告年度','已实施 / 元/股','已批准未实施 / 元/股','全年每股分红 / 元/股','全年分红金额 / 亿元','全年归母净利润 / 亿元','股利支付率 / %','年度查全','最近确认','操作'],pageRows(rows).map(r=>{
-        const model=modelFor(r.security_id),v=model?.annual_rows?.find(y=>y.year===r.fiscal_year);
+        const model=modelFor(r.security_id),v=model?.annual_rows?.find(y=>y.year===r.fiscal_year)?.maintenance;
         const show=(key,quality,digits=2,scale=1,valid=model?.valid.amount)=>{
           const reasons=valid&&v?(v.quality?.[quality]||[]):[{reason:'待重算'}];
           return hint(number(valid?v?.[key]:null,digits,scale),reasons.map(i=>[i.plan_key,i.period,i.reason].filter(Boolean).join(' · ')));
@@ -417,7 +417,7 @@ window.TrendReportYears=(()=>{
       r.is_current?`${r.amount_status==='verified'&&r.total_status==='verified'?'':`<button data-dd-form="confirm" ${r.cash_dividend_per_share==null||r.cash_dividend_total==null?'disabled':''}>确认</button>`}<button class="secondary" data-dd-form="edit">编辑</button>`:'<span>历史版本只读</span>');
   }
   function renderAnnualDetail() {
-    const r=state.detail.item,model=modelFor(r.security_id),value=model?.annual_rows?.find(y=>y.year===r.fiscal_year);
+    const r=state.detail.item,model=modelFor(r.security_id),value=model?.annual_rows?.find(y=>y.year===r.fiscal_year)?.maintenance;
     const profit=state.detail.financial.find(f=>f.security_id===r.security_id&&f.report_period===r.fiscal_year+'-12-31'&&f.metric_code==='net_profit'&&f.period_type==='annual'&&f.is_current);
     const plans=state.detail.dividends.filter(p=>p.security_id===r.security_id&&p.fiscal_year===r.fiscal_year&&p.is_current);
     drawerShell(r.name,r.symbol+' · '+r.fiscal_year+'年度',`<strong>${r.status==='complete'?'已查全':r.ready?'待查全':'等待年报'}</strong>`,

@@ -755,6 +755,7 @@ async function detailsBackend(page,{v2=false}={}) {
   const model={security_id:sid,valid:{financial:true,amount:true,payout:true,market:true},input_hashes:{financial:'fixture',amount:'fixture',payout:'fixture',market:'fixture'},calculation_version:'data-details-test',single_rows:['2026-03-31','2026-06-30'].map((period,i)=>({period,cells:Object.fromEntries(names.map(([metric])=>[metric,{value:metric==='roe'?null:100+i,reason:metric==='roe'?'待补单季值':null,current:true,source:{fact_id:financial.find(f=>f.report_period===period&&f.metric_code===metric).id,fact_version:1}}]))})),annual_rows:[{year:2025,profit_value:'301',profit_id:financial.find(f=>f.report_period==='2025-12-31'&&f.metric_code==='net_profit').id,profit_version:1,implemented_dividend_per_share:.5,approved_dividend_per_share:0,implemented_dividend_status:'已核验',approved_dividend_status:'暂无记录',last_year_dividend:null,dividend_yield:null,payout_ratio:null,dividend_yield_issue:'全年分红事项待确认',payout_issue:'现金总额缺失',quote_day:'2026-12-05'}]};
   const overview=['financial','dividend','market'].map((category,i)=>({...stock,category,state:i===0?'failed':i===1?'paused':'normal',error:i===0?'来源请求超时':i===1?'来源授权失效':null,consecutive_failures:i===2?0:2,database_latest_date:i===2?'2026-12-05':i===1?'2025-12-31':'2026-06-30',last_success_at:'2026-12-01T01:00:00Z',last_attempt_at:'2026-12-06T01:00:00Z',adopted_source:'cninfo',next_retry_at:null}));
   const jobs=[{job_id:'job-old',state:'failed',trigger_type:'retry',requested_at:'2026-12-06T01:00:00Z',started_at:'2026-12-06T01:00:00Z',finished_at:'2026-12-06T01:01:00Z',error:'来源请求超时',result:{source_ids:[sources[1].id],rows_received:0,rows_changed:0}}];
+  model.annual_rows.forEach(row=>row.maintenance={...row,quality:{}});
   const data={stocks:[stock],financial,dividends:[dividend],sources,overview,models:[model],annual:[annual],published:null};
   const revisions={catalog_rev:'1:2026-12-08',day:'2026-12-08',publication_version:null,objects:{[sid]:{inputs:{financial:1,amount:1,payout:1,market:1,source:1},generation:'fixture-gen',calculation_version:'fixture',ready:true}}};
   const writes=[];let conflict=false;
@@ -1049,7 +1050,7 @@ test('report years use Beijing May boundary and apply a reversed picker range on
 
 test('annual maintenance shows candidate totals and independent profit with compact quality notes',async({page})=>{
  const state=await detailsBackend(page,{v2:true});
- Object.assign(state.data.models[0].annual_rows[0],{last_year_dividend:1.5,cash_dividend_total:150000000,profit_value:-200000000,payout_ratio:null,quality:{per_share:[{plan_key:'final',period:'2025-12-31',reason:'方案待批准'}],cash_total:[{reason:'含待核实现金总额'}],profit:[],payout:[{reason:'归母净利润非正'}]}});
+ Object.assign(state.data.models[0].annual_rows[0].maintenance,{last_year_dividend:1.5,cash_dividend_total:150000000,profit_value:-200000000,payout_ratio:null,quality:{per_share:[{plan_key:'final',period:'2025-12-31',reason:'方案待批准'}],cash_total:[{reason:'含待核实现金总额'}],profit:[],payout:[{reason:'归母净利润非正'}]}});
  await openDetails(page);await page.locator('[data-dd-tab=dividend]').click();await page.locator('.report-year-clear').click();await page.locator('[data-dd-view=years]').click();
  await expect(page.locator('#dd-table thead')).not.toContainText('股息率');
  const cells=page.locator('#dd-table tbody tr').first().locator('td');

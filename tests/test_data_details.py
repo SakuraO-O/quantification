@@ -54,6 +54,17 @@ class DataDetailsTest(unittest.TestCase):
         self.assertEqual(annual["last_year_dividend"], 0.5)
         self.assertIsNone(annual["payout_ratio"])
 
+    def test_new_maintenance_payload_preserves_legacy_annual_gates(self):
+        plan = event(2025,'proposal','proposal',1,100)
+        plan.update(bonus_shares_per_share=0,transfer_shares_per_share=0,verification_status='candidate',dividend_event_id='candidate')
+        model=build_detail_model([fact('2025-12-31','net_profit',100,verified=False)],[plan],[],[],[],[])
+        annual=model['annual_rows'][0]
+        self.assertIsNone(annual['last_year_dividend'])
+        self.assertIsNone(annual['payout_ratio'])
+        self.assertEqual(annual['maintenance']['last_year_dividend'],1)
+        self.assertEqual(annual['maintenance']['profit_value'],100)
+        self.assertIsNone(annual['maintenance']['payout_ratio'])
+
     def test_single_result_reasons_follow_current_then_previous_input_priority(self):
         q1 = fact("2026-03-31","net_profit",100,verified=False)
         q2 = fact("2026-06-30","net_profit",300,verified=False)
