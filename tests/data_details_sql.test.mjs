@@ -275,3 +275,16 @@ test('nonfinancial navigation covers the full filtered set and old annual eviden
  assert.equal(annual.total,1);assert.equal(annual.items[0].fiscal_year,2001);
  await assert.rejects(db.exec(`set role anon;select data_navigation('sources','{}');`),/permission denied/);
 });
+
+test('aggregated annual detail resolves its identity once rather than repeating the whole annual catalogue',async t=>{
+ const db=await setup(t),document=await doc(db);
+ await event(db,document);
+ await db.exec(`alter function public.data_annual_page(jsonb,integer) rename to data_annual_page_original;
+ create sequence annual_identity_reads;
+ create function public.data_annual_page(p_filters jsonb default '{}',p_page integer default 0) returns jsonb language plpgsql as $$
+ begin perform nextval('public.annual_identity_reads');return public.data_annual_page_original(p_filters,p_page);end $$;`);
+ const detail=await rpc(db,'data_read_detail',['annual',null,sid,'2024-12-31',null]);
+ assert.equal(detail.item.security_id,sid);assert.equal(detail.item.fiscal_year,2024);
+ assert.equal(detail.dividends.length,1);assert.equal(detail.sources.length,1);
+ assert.equal((await db.query('select last_value::int n from annual_identity_reads')).rows[0].n,1);
+});
