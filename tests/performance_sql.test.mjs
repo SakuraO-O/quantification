@@ -89,3 +89,18 @@ test('maintenance deleting current projected rows invalidates completeness witho
  const db=await setup(t);await save(db,{single_rows:[],annual_rows:[],market:[{trade_date:'2026-12-04',close:10,source:'test'}]});
  await db.exec('delete from data_market_rows');const row=(await db.query('select read_schema_version,read_generation,payload from data_detail_results')).rows[0];assert.equal(row.read_schema_version,null);assert.equal(row.read_generation,null);assert.equal(row.payload.market.length,1);
 });
+
+
+test('large signal coverage batches revise each object once and preserve exact no-ops',async t=>{
+ const db=await setup(t);
+ const before=await rev(db);
+ await db.query(`insert into asset_daily_signals(security_id,trade_date,close,calculation_version,pe_history)
+ select $1,'2020-01-01'::date+n,20,'trend-v2.5.0',jsonb_build_object('start','2010-01-01','end','2020-01-01','status','full','sample_count',2400,'evidence',repeat('x',400)) from generate_series(0,999) n`,[sid]);
+ const inserted=await rev(db);assert.equal(inserted.market,before.market+1);assert.equal(inserted.amount,before.amount);
+ // Share a transaction so the existing updated_at trigger produces the same stamp for an exact no-op.
+ await db.exec('begin');
+ await db.exec(`update asset_daily_signals set pe_history=pe_history||'{"status":"partial"}'::jsonb`);
+ const changed=await rev(db);assert.equal(changed.market,inserted.market+1);
+ await db.exec('update asset_daily_signals set pe_history=pe_history');assert.deepEqual(await rev(db),changed);
+ await db.exec("delete from asset_daily_signals where trade_date<'2021-01-01'");assert.equal((await rev(db)).market,changed.market+1);await db.exec('commit');
+});
