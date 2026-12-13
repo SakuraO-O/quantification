@@ -60,6 +60,11 @@ def format_dashboard_version_message(version):
         daily_return = "--" if pd.isna(row.get("daily_return")) else f"{float(row['daily_return']) * 100:+.2f}%"
         pe = "--" if pd.isna(row.get("pe")) else f"{float(row['pe']):.2f}"
         pe_pct = "--" if pd.isna(row.get("pe_percentile")) else f"{float(row['pe_percentile']):.2f}%"
+        coverage = row.get("pe_history") or {}
+        if coverage.get("status") == "partial":
+            pe_pct += f"（历史不足10年，{coverage.get('start')}～{coverage.get('end')}）"
+        elif coverage.get("reason"):
+            pe_pct += f"（{coverage['reason']}）"
         lines.extend(
             [
                 f"{row['name']}（{row['symbol']}）｜{row.get('trade_date') or row.get('date') or '--'}｜收盘 {close}｜涨幅 {daily_return}",

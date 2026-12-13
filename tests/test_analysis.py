@@ -104,7 +104,7 @@ class AnalysisTest(unittest.TestCase):
 
     def test_independent_trend_warmup_and_260_day_advice_gate(self):
         frame = pd.DataFrame({"date": pd.date_range("2025-01-01", periods=270, freq="B"), "close": np.linspace(100,200,270), "pe": 20.0, "pe_percentile_override": 40.0})
-        asset = {"name": "测试指数", "symbol": "test", "market": "CN", "asset_type": "指数"}
+        asset = {"name": "测试指数", "symbol": "NDX100", "market": "US", "asset_type": "指数"}
         result = enrich_history(frame, asset)
         self.assertEqual(result.iloc[23].short_trend, "数据不足")
         self.assertNotEqual(result.iloc[24].short_trend, "数据不足")

@@ -18,7 +18,7 @@ from .supabase_store import SupabaseStore
 from .total_return import stock_three_year_returns
 
 
-PUBLICATION_CALCULATION_VERSION = CALCULATION_VERSION + ":publication-20261123:review-v1:dividend-v2:data-details-v1:priced-date-v2"
+PUBLICATION_CALCULATION_VERSION = CALCULATION_VERSION + ":publication-20261123:review-v1:dividend-v2:data-details-v1:priced-date-v2:stock-valuation-v1"
 
 
 CURRENT_SIGNAL_FIELDS = (
@@ -26,7 +26,7 @@ CURRENT_SIGNAL_FIELDS = (
     "ma20", "ma60", "ma120", "ma200", "ma20_slope_5d", "ma60_slope_10d",
     "ma120_slope_20d", "ma200_slope_40d", "short_trend", "mid_trend", "long_trend",
     "overall_status", "investment_advice", "pe", "pe_percentile", "pe_percentile_period",
-    "valuation_status", "dividend_yield",
+    "valuation_status", "dividend_yield", "pe_history",
 )
 
 
@@ -302,6 +302,11 @@ class DashboardPublisher:
                 "industry_template": asset.get("industry_template"),
             } | signal
             if asset["asset_type"] == "股票":
+                from .valuation_sources import stock_valuation_at
+                valuation_rows = self.store.select("valuation_daily", filters={"security_id": f"eq.{asset['security_id']}"})
+                record["valuation"] = stock_valuation_at(valuation_rows, signal["trade_date"])
+                record["pe"] = record["valuation"]["pe"]["value"]
+                record["pb"] = record["valuation"]["pb"]["value"]
                 dividends = self._dividend_events(asset["security_id"])
                 # Review edits must not reuse an assessment computed before the
                 # fact change. Reuse the existing Python calculation at publish.

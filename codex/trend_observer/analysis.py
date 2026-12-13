@@ -211,6 +211,16 @@ def build_signals(row):
 
 def enrich_history(frame, asset):
     data = add_indicators(frame, use_previous_year_close=True)
+    calendar_pe = asset["asset_type"] == "指数" and asset.get("symbol") not in {"NDX100", "SPX"}
+    if calendar_pe:
+        from .pe_history import calculate_pe_history
+        ranks, metadata = calculate_pe_history(data, asset["market"],
+            sessions=frame.attrs.get("trading_sessions"), suspended_dates=frame.attrs.get("verified_suspended_dates", ()))
+        data["pe_percentile"] = ranks
+        data["pe_history"] = metadata
+    elif asset["asset_type"] == "股票":
+        # Stock PE/PB are source display facts; no stock rank rule was adopted.
+        data["pe_percentile"] = np.nan
     required = ["MA20", "MA60", "MA120", "MA200", "ma20_slope_5d", "ma60_slope_10d", "ma120_slope_20d", "ma200_slope_40d"]
     for column in ["short_trend", "mid_trend", "long_trend", "overall_status", "valuation_status", "investment_advice", "signal_tags"]:
         data[column] = ""
@@ -230,6 +240,10 @@ def enrich_history(frame, asset):
     if asset["asset_type"] == "指数" and "pe_percentile_period_override" in data:
         data["pe_percentile_period"] = data["pe_percentile_period_override"].fillna(data["pe_percentile_period"])
     data.loc[data["pe_percentile"].isna(), "pe_percentile_period"] = ""
+    if calendar_pe:
+        data["pe_percentile_period"] = [
+            (f"{info['start']}～{info['end']}" + ("（历史不足10年）" if info['status'] == 'partial' else ""))
+            if info.get('start') else "" for info in data["pe_history"]]
     # Each trend has its own inputs; advice additionally requires full warm-up.
     for position, idx in enumerate(data.index):
         row = data.loc[idx]

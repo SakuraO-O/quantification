@@ -101,7 +101,7 @@ class ValuationSourcesTest(unittest.TestCase):
 
         session = Session()
         with patch("codex.trend_observer.valuation_sources.time.sleep"):
-            with self.assertRaisesRegex(ValueError, "国证指数接口请求失败"):
+            with self.assertRaisesRegex(ValueError, "估值接口请求失败"):
                 fetch_json(session, CNI_QUERY_DAY_URL)
         self.assertEqual(session.calls, 3)
 

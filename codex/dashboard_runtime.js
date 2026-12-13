@@ -150,6 +150,9 @@
       close: currentNumber(asset.close),
       day: unavailable ? null : returnPercent(asset.daily_return),
       pe: currentNumber(asset.pe),
+      pb: currentNumber(asset.pb),
+      valuation: asset.valuation || null,
+      peHistory: asset.pe_history || null,
       pep: unavailable ? null : numberOr(asset.pe_percentile),
       value: currentText(asset.valuation_status),
       advice: unavailable && type === "stock" ? null : currentText(asset.investment_advice, "暂不判断"),
@@ -676,7 +679,7 @@
       }).join("");
       const side = (name, percentile, advice) => `
         <div class="pair-side"><b>${name}</b>
-          <div class="fact"><span>PE百分位</span><strong>${percentile == null ? "—" : percentile.toFixed(2) + "%"}</strong></div>
+          <div class="fact"><span>PE百分位</span><strong>${peHistoryHint(indices.find(a=>escapeHtml(a.name)===name)||{pep:percentile},percentile == null ? "—" : percentile.toFixed(2) + "%")}</strong></div>
           <div class="fact"><span>投资建议</span><strong>${escapeHtml(advice)}</strong></div>
         </div>`;
       return `
@@ -725,7 +728,7 @@
       const list = item.type === "index" ? indices : stocks;
       const i = list.indexOf(item.asset);
       const valuationMetric = item.type === "index"
-        ? `<div><small>PE百分位</small><b>${item.asset.pep.toFixed(2)}%</b></div>`
+        ? `<div><small>PE百分位</small><b>${peHistoryHint(item.asset,item.asset.pep.toFixed(2)+"%")}</b></div>`
         : `<div><small>股息率</small><b>${item.asset.yield.toFixed(2)}%</b></div>`;
       const statusMetric = focusStatuses.has(item.asset.status)
         ? `<div><small>综合状态</small><b>${escapeHtml(item.asset.status)}</b></div>`
@@ -819,6 +822,7 @@
     const yieldValue = numberOr(asset.yield);
     const missing = asset.dataStatus === "delayed" ? asset.dataIssue || "行情延迟" : "";
     const overview = [
+      ...["pe","pb"].map(key=>detailMetric(key==="pe"?"PE（TTM）":"PB（MRQ）",stockValuationCell(asset,key),"",stockValuationText(asset,key))),
       detailMetric("趋势建议", safeBadge(asset.advice), "", missing),
       detailMetric("综合状态", safeTrendBadge(asset.status), "", missing),
       detailMetric("股息率", yieldValue === null ? "—" : yieldValue.toFixed(2)+"%", `<span class="detail-meta">${year}年度</span>`, yieldValue === null ? asset.dividendYieldIssue || missing || "分红数据不足" : ""),
@@ -838,11 +842,11 @@
     const detail = hasLoadedDetailRange(asset) ? runtimeState.histories.get(asset.code) : null;
     const rows = detail?.pe_history || [], last = rows.at(-1);
     const waiting = runtimeState.source === "api" && isDetailLoading(asset);
-    const lastCaption = waiting ? "正在加载…" : last ? `最近 PE ${num(numberOr(last.pe))} · ${escapeHtml(last.trade_date)}${numberOr(last.pe_percentile) === null ? "" : ` · 百分位 ${num(numberOr(last.pe_percentile))}%`}${last.trade_date < (asset.lastValidDate || asset.date) ? " · PE 尚未更新至行情日" : ""}` : runtimeState.source === "api" ? "暂无历史 PE 数据" : "本地 Mock";
+    const lastCaption = waiting ? "正在加载…" : last ? `${escapeHtml(last.trade_date)} · 最近 PE ${num(numberOr(last.pe))}${numberOr(last.pe_percentile) === null ? "" : ` · 百分位 ${num(numberOr(last.pe_percentile))}%`}${last.trade_date < (asset.lastValidDate || asset.date) ? " · PE 尚未更新至行情日" : ""}` : runtimeState.source === "api" ? "暂无历史 PE 数据" : "本地 Mock";
     return `<div class="overview-grid index-overview">${[
-      detailMetric("投资建议",safeBadge(asset.advice)),detailMetric("综合状态",safeTrendBadge(asset.status)),
+      detailMetric("投资建议",peHistoryHint(asset,safeBadge(asset.advice))),detailMetric("综合状态",safeTrendBadge(asset.status)),
       detailMetric("短期趋势",safeTrendBadge(asset.short)),detailMetric("中期趋势",safeTrendBadge(asset.mid)),detailMetric("长期趋势",safeTrendBadge(asset.long)),
-      detailMetric("PE",num(numberOr(asset.pe)), "", numberOr(asset.pe)===null?"当期 PE 缺失，历史仍可查看":""),detailMetric("PE百分位",numberOr(asset.pep)===null?"—":num(numberOr(asset.pep))+"%",numberOr(asset.pep)===null?"":safeTrendBadge(asset.value),numberOr(asset.pep)===null?"估值数据不足":""),
+      detailMetric("PE",num(numberOr(asset.pe)), "", numberOr(asset.pe)===null?"当期 PE 缺失，历史仍可查看":""),detailMetric("PE百分位",pePercentileCell(asset),numberOr(asset.pep)===null?"":peHistoryHint(asset,safeTrendBadge(asset.value)),peHistoryText(asset)),
       detailMetric("MA120",num(numberOr(asset.ma120)),`<span class="detail-meta">二十日斜率 <strong>${pct(numberOr(asset.s120))}</strong></span>`),
       detailMetric("MA200",num(numberOr(asset.ma200)),`<span class="detail-meta">四十日斜率 <strong>${pct(numberOr(asset.s200))}</strong></span>`)
     ].join("")}</div>${priceChartMarkup(asset,"index")}<div class="chart-box"><div class="chart-title"><h4>PE 与百分位历史</h4><small>${lastCaption}</small></div><div class="chart-legend"><span>PE（左轴）</span><span>PE 百分位（右轴）</span></div><canvas class="pe-canvas" id="pe-chart"></canvas></div>`;
@@ -1244,7 +1248,7 @@
   // not wrap reliably. Replace it with the same immediate, readable tooltip
   // used by the market charts, while keeping the chart markup data-driven.
   function bindResearchTooltips() {
-    const selector = ".research-year[title], .anchor-item[title], .quality-line-canvas[title]";
+    const selector = ".pe-help[title], .pe-help[data-research-tooltip], .research-year[title], .anchor-item[title], .quality-line-canvas[title]";
     const tooltipId = "dashboard-research-tooltip";
     const hide = () => document.querySelector(`#${tooltipId}`)?.remove();
     const show = (target, event) => {
@@ -1263,16 +1267,29 @@
       }).join("");
       showTooltip({tooltipId, host: target.closest("dialog[open]") || target.closest("dialog") || document.body, html, event});
     };
+    document.addEventListener("focusin", event => {
+      const target=event.target.closest(selector);
+      if(target)requestAnimationFrame(()=>{
+        // Focus may first scroll a cell into view. Show after that scroll has
+        // cleared old tooltips, so keyboard users retain the new explanation.
+        if(document.activeElement!==target||!target.isConnected)return;
+        const rect=target.getBoundingClientRect();show(target,{clientX:rect.left,clientY:rect.bottom});
+      });
+    });
+    document.addEventListener("focusout", hide);
+    document.addEventListener("scroll", hide, true);
+    document.addEventListener("click", hide);
+    document.addEventListener("close", hide, true);
     document.addEventListener("pointerover", event => {
       const target = event.target.closest(selector);
       if (target) show(target, event);
     });
     document.addEventListener("pointermove", event => {
-      const target = event.target.closest(".research-year[data-research-tooltip], .anchor-item[data-research-tooltip], .quality-line-canvas[data-research-tooltip]");
+      const target = event.target.closest(".pe-help[data-research-tooltip], .research-year[data-research-tooltip], .anchor-item[data-research-tooltip], .quality-line-canvas[data-research-tooltip]");
       if (target) show(target, event);
     });
     document.addEventListener("pointerout", event => {
-      const target = event.target.closest(".research-year[data-research-tooltip], .anchor-item[data-research-tooltip], .quality-line-canvas[data-research-tooltip]");
+      const target = event.target.closest(".pe-help[data-research-tooltip], .research-year[data-research-tooltip], .anchor-item[data-research-tooltip], .quality-line-canvas[data-research-tooltip]");
       if (target && !target.contains(event.relatedTarget)) hide();
     });
   }

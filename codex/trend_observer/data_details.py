@@ -38,7 +38,7 @@ def independent_roe(fact, documents):
                 and evidence.get('revision_basis') == (fact.get('review_data') or {}).get('revision_basis'))
 
 
-def build_detail_model(facts, events, documents, reviews, prices, signals):
+def build_detail_model(facts, events, documents, reviews, prices, signals, valuations=(), valuation_sources=()):
     current = [row for row in facts if row.get('is_current')]
     docs = {str(row['source_document_id']): row for row in documents}
     quarterly = build_quarterly(current, events, documents, reviews)
@@ -106,14 +106,16 @@ def build_detail_model(facts, events, documents, reviews, prices, signals):
                             'profit_version': profit.get('version') if profit else None,
                             'quote_day': quote_day, 'close': close,
                             'maintenance': {**maintenance, 'quote_day': quote_day, 'close': close}})
+    from .valuation_sources import stock_valuation_at
     signal_map = {str(row['trade_date']): row for row in signals}
     market = []
     for price in prices:
         signal = signal_map.get(str(price['trade_date']), {})
         current_signal = signal.get('calculation_version') == CALCULATION_VERSION
         market.append({**price, 'signal': signal if current_signal else {},
-                       'signal_reason': None if current_signal else '待重算'})
-    return {'single_rows': single_rows, 'annual_rows': annual_rows, 'market': market}
+                       'signal_reason': None if current_signal else '待重算',
+                       'valuation': stock_valuation_at(valuations, str(price['trade_date']), valuation_sources)})
+    return {'single_rows': single_rows, 'annual_rows': annual_rows, 'market': market, 'market_calculation_version': 'market-valuation-v1'}
 
 
 def refresh_model(store, sid):
@@ -121,7 +123,7 @@ def refresh_model(store, sid):
     inputs = store.rpc('data_detail_inputs_v2' if v2 else 'data_detail_inputs', {'p_security': sid})
     before = inputs['input_hash']
     facts, events, docs, reviews, prices, signals = (inputs[key] for key in ('facts','events','documents','reviews','prices','signals'))
-    payload = build_detail_model(facts, events, docs, reviews, prices, signals)
+    payload = build_detail_model(facts, events, docs, reviews, prices, signals, inputs.get("valuations", []), inputs.get("valuation_sources", []))
     args = {'p_security': sid, 'p_hash': before, 'p_payload': payload, 'p_version': DATA_VERSION}
     if v2:
         if inputs.get('input_revisions') is None:
@@ -158,18 +160,28 @@ def execute_job(store, job):
                     source.dividends(code)
                 else:
                     from .data_sources import fetch_history, make_session
-                    fetch_history(make_session(), asset)
+                    with make_session() as session:
+                        frame = fetch_history(session, asset)
+                        from .valuation_sources import fetch_valuation_batch
+                        day = str(frame['date'].max().date())
+                        fetch_valuation_batch(asset, session=session, start_date=day, end_date=day)
             result = {'status': 'succeeded', 'message': '来源连接恢复，尚未重新获取并入库'}
         elif job['category'] == 'market':
             outcome = MarketSynchronizer(store).sync_asset(asset, retry=True)
-            if outcome.status == 'failed':
-                raise RuntimeError(outcome.message)
+            valuation = MarketSynchronizer(store).sync_stock_valuations(asset)
             refresh_model(store, sid)
-            result = {'status': outcome.status, 'rows_received': outcome.rows_received,
+            result = {'status': ('failed' if outcome.status == 'failed' and valuation.status == 'failed' else 'partial') if outcome.status == 'failed' or valuation.status in ('partial','failed') else outcome.status, 'rows_received': outcome.rows_received,
                       'rows_changed': outcome.rows_changed, 'first_affected_date': outcome.first_affected_date,
-                      'message': outcome.message}
+                      'message': '；'.join(filter(None, (outcome.message, valuation.message)))}
+            result['valuation_status'] = valuation.status
+            result['valuation_rows_received'] = valuation.rows_received
+            result['valuation_rows_changed'] = valuation.rows_changed
+            if result['status'] in ('partial','failed'):
+                result['error'] = result['message']
             latest = store.select('market_daily', select='ingestion_source_record_id,raw_close_source_record_id', filters={'security_id': f'eq.{sid}'}, order='trade_date.desc', limit=1)
             result['source_ids'] = [value for value in (latest[0].get('ingestion_source_record_id'),latest[0].get('raw_close_source_record_id')) if value] if latest else []
+            valuation_rows = store.select('valuation_daily', select='ingestion_source_record_id', filters={'security_id': f'eq.{sid}'}, order='trade_date.desc', limit=2)
+            result['source_ids'] += [row['ingestion_source_record_id'] for row in valuation_rows if row.get('ingestion_source_record_id')]
         else:
             outcome = FundamentalSynchronizer(store).sync_category(asset, job['category'])
             refresh_model(store, sid)
