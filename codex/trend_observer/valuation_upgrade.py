@@ -1,0 +1,33 @@
+"""Explicit release backfill; does not fetch prices, fundamentals, or send messages."""
+from .assets import active_assets, security_id
+from .ingestion import MarketSynchronizer
+from .data_details import refresh_model
+
+
+def upgrade_valuations(store):
+    sync = MarketSynchronizer(store)
+    assets = active_assets()
+    run = store.start_run("valuation_sync", "manual")
+    failures = []
+    changed = 0
+    for asset in assets:
+        if asset["asset_type"] != "股票":
+            continue
+        result = sync.sync_stock_valuations(asset)
+        changed += result.rows_changed
+        store.add_run_item(run, dataset_key=result.dataset_key, status=result.status,
+            rows_received=result.rows_received, rows_changed=result.rows_changed,
+            first_affected_date=result.first_affected_date, message=result.message)
+        print(f"{asset['symbol']} stock valuation: {result.status}, changed={result.rows_changed}, {result.message}", flush=True)
+        if result.status not in ("succeeded", "skipped") or not result.rows_received:
+            failures.append(asset["symbol"])
+    store.finish_run(run, "partial" if failures else "succeeded", {"changed_rows": changed, "failed": failures})
+    if failures:
+        raise RuntimeError("估值尚未补齐，未升级信号与模型：" + ",".join(failures))
+    for asset in assets:
+        count = sync.recalculate_valuation_signals(asset, None)
+        if not count:
+            raise RuntimeError("缺少行情事实：" + asset["symbol"])
+        if asset["asset_type"] == "股票":
+            refresh_model(store, security_id(asset["symbol"], asset["market"]))
+        print(f"{asset['symbol']} stored-fact signal rebuild: {count}", flush=True)
