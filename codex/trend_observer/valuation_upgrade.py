@@ -24,10 +24,17 @@ def upgrade_valuations(store):
     store.finish_run(run, "partial" if failures else "succeeded", {"changed_rows": changed, "failed": failures})
     if failures:
         raise RuntimeError("估值尚未补齐，未升级信号与模型：" + ",".join(failures))
+    failures = []
     for asset in assets:
-        count = sync.recalculate_valuation_signals(asset, None)
-        if not count:
-            raise RuntimeError("缺少行情事实：" + asset["symbol"])
-        if asset["asset_type"] == "股票":
-            refresh_model(store, security_id(asset["symbol"], asset["market"]))
-        print(f"{asset['symbol']} stored-fact signal rebuild: {count}", flush=True)
+        try:
+            count = sync.recalculate_valuation_signals(asset, None)
+            if not count:
+                raise RuntimeError("缺少行情事实：" + asset["symbol"])
+            if asset["asset_type"] == "股票":
+                refresh_model(store, security_id(asset["symbol"], asset["market"]))
+            print(f"{asset['symbol']} stored-fact signal rebuild: {count}", flush=True)
+        except Exception as exc:
+            failures.append(asset["symbol"])
+            print(f"{asset['symbol']} rebuild failed: {type(exc).__name__}: {exc}", flush=True)
+    if failures:
+        raise RuntimeError("以下对象未完成升级，未发布快照：" + ",".join(failures))

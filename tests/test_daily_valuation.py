@@ -181,3 +181,20 @@ class ValuationUpgradeTest(unittest.TestCase):
             synchronizer.return_value.recalculate_valuation_signals.assert_not_called()
             refresh.assert_not_called()
             store.finish_run.assert_called_once()
+
+
+    def test_one_model_failure_does_not_block_other_assets_or_report_complete(self):
+        from unittest.mock import Mock
+        from codex.trend_observer.valuation_upgrade import upgrade_valuations
+        from codex.trend_observer.ingestion import SyncResult
+        assets=[{"symbol":"sh600900","asset_type":"股票","market":"CN"},
+                {"symbol":"sh600036","asset_type":"股票","market":"CN"}]
+        with patch("codex.trend_observer.valuation_upgrade.active_assets",return_value=assets), \
+             patch("codex.trend_observer.valuation_upgrade.MarketSynchronizer") as synchronizer, \
+             patch("codex.trend_observer.valuation_upgrade.refresh_model",side_effect=[RuntimeError("timeout"),{}]) as refresh:
+            synchronizer.return_value.sync_stock_valuations.return_value=SyncResult("stock","v","succeeded",10,0)
+            synchronizer.return_value.recalculate_valuation_signals.return_value=100
+            with self.assertRaisesRegex(RuntimeError,"sh600900"):
+                upgrade_valuations(Mock())
+            self.assertEqual(synchronizer.return_value.recalculate_valuation_signals.call_count,2)
+            self.assertEqual(refresh.call_count,2)
