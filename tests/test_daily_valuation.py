@@ -156,3 +156,21 @@ class StockIngestionTest(unittest.TestCase):
             self.assertEqual(repeated.rows_changed,0)
             self.assertEqual(starts[2],prices[-2]["trade_date"])
             self.assertEqual(store.watermark["database_latest_date"],"2026-12-11")
+
+
+class ValuationUpgradeTest(unittest.TestCase):
+    def test_incomplete_backfill_never_relabels_signals_or_models(self):
+        from unittest.mock import Mock
+        from codex.trend_observer.valuation_upgrade import upgrade_valuations
+        from codex.trend_observer.ingestion import SyncResult
+        stock={"symbol":"sh600900","asset_type":"股票","market":"CN"}
+        store=Mock()
+        with patch("codex.trend_observer.valuation_upgrade.active_assets",return_value=[stock]), \
+             patch("codex.trend_observer.valuation_upgrade.MarketSynchronizer") as synchronizer, \
+             patch("codex.trend_observer.valuation_upgrade.refresh_model") as refresh:
+            synchronizer.return_value.sync_stock_valuations.return_value=SyncResult("sh600900","v","partial",10,5,message="PB缺失")
+            with self.assertRaisesRegex(RuntimeError,"估值尚未补齐"):
+                upgrade_valuations(store)
+            synchronizer.return_value.recalculate_valuation_signals.assert_not_called()
+            refresh.assert_not_called()
+            store.finish_run.assert_called_once()
