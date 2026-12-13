@@ -25,7 +25,7 @@ test('transactional revisions batch once, ignore no-ops, preserve independent am
  await db.exec('set role authenticated');await assert.rejects(rpc(db,'data_revisions'),/permission denied/);
 });
 test('generations are atomic, precise, bounded and fenced by live input revisions',async t=>{
- const db=await setup(t),payload={single_rows:[{period:'2025-12-31',cells:{net_profit:{value:'123.12345678901234'}}}],annual_rows:[{year:2025,payout_ratio:'4.123456'}],market:[{trade_date:'2026-12-04',raw_close:20,close:18,source:'test',volume_unit:null}]};
+ const db=await setup(t),payload={market_calculation_version:'market-valuation-v1',single_rows:[{period:'2025-12-31',cells:{net_profit:{value:'123.12345678901234'}}}],annual_rows:[{year:2025,payout_ratio:'4.123456'}],market:[{trade_date:'2026-12-04',raw_close:20,close:18,source:'test',volume_unit:null}]};
  const input=await rpc(db,'data_detail_inputs_v2',[sid]);assert.equal(await save(db,payload),true);
  let row=(await db.query('select * from data_detail_results')).rows[0];assert.equal(row.read_schema_version,2);assert(row.read_generation);const original=row.read_generation;
  const model=await rpc(db,'data_page_models_v2',[[{security_id:sid,period:'2025-12-31'}]]);assert.equal(model.models[0].single_rows[0].cells.net_profit.value,'123.12345678901234');assert.equal(model.models[0].valid.financial,true);

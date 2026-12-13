@@ -1,0 +1,158 @@
+import unittest
+from unittest.mock import patch
+import numpy as np
+import pandas as pd
+from codex.trend_observer.pe_history import calculate_pe_history, exchange_sessions
+from codex.trend_observer.valuation_sources import fetch_eastmoney_stock_valuations, stock_valuation_at
+
+
+class DailyValuationTest(unittest.TestCase):
+    def frame(self, end="2026-12-11"):
+        dates = pd.bdate_range("2025-01-01", end)
+        return pd.DataFrame({"date":dates,"pe":np.full(len(dates),20.)})
+
+    def compute(self, frame, **kwargs):
+        sessions=pd.bdate_range("2015-01-01",frame.date.iloc[-1])
+        return calculate_pe_history(frame,"CN",sessions=sessions,**kwargs)
+
+    def test_midrank_current_included_and_calendar_year(self):
+        frame=self.frame()
+        values,info=self.compute(frame)
+        self.assertTrue(np.isnan(values[239]))
+        self.assertEqual(values[-1],50)
+        self.assertEqual(info[-1]["status"],"partial")
+        frame.loc[frame.index[-1],"pe"]=21
+        values,info=self.compute(frame)
+        self.assertAlmostEqual(values[-1],(len(frame)-.5)/len(frame)*100)
+        frame.loc[frame.index[-1],"pe"]=np.nan
+        self.assertEqual(self.compute(frame)[1][-1]["reason"],"当日PE缺失")
+
+    def test_ten_vs_eleven_missing_and_suspension(self):
+        frame=self.frame()
+        frame.loc[30:39,"pe"]=np.nan
+        self.assertIsNone(self.compute(frame)[1][-1]["break_start"])
+        frame.loc[40,"pe"]=np.nan
+        rank,meta=self.compute(frame)
+        self.assertEqual(meta[-1]["start"],str(frame.date.iloc[41].date()))
+        self.assertEqual(rank[-1],50)
+        rank,meta=self.compute(frame,suspended_dates=[frame.date.iloc[35]])
+        self.assertIsNone(meta[-1]["break_start"])
+        frame.loc[len(frame)-20:len(frame)-1,"pe"]=np.nan
+        self.assertEqual(self.compute(frame)[1][-1]["sample_count"],0)
+
+    def test_240_samples_and_real_holidays(self):
+        sessions=exchange_sessions("CN","2025-01-01","2026-12-11")
+        self.assertNotIn(pd.Timestamp("2026-10-01"),sessions)
+        self.assertIn(pd.Timestamp("2026-12-11"),sessions)
+        frame=self.frame()
+        # Dispersed missing samples do not constitute a break.
+        frame.loc[frame.index[:-239],"pe"]=np.nan
+        self.assertIsNotNone(self.compute(frame)[1][-1]["reason"])
+        dates=pd.bdate_range("2015-12-10","2026-12-11")
+        rank,meta=self.compute(pd.DataFrame({"date":dates,"pe":20.}))
+        self.assertEqual(meta[-1]["status"],"full")
+        self.assertGreaterEqual(meta[-1]["start"],"2016-12-11")
+
+    def test_exact_sample_gate_and_no_future_inputs(self):
+        frame=self.frame()
+        frame.loc[:,"pe"]=np.nan
+        selected=list(np.linspace(0,len(frame)-1,239,dtype=int))
+        frame.loc[selected,"pe"]=20.
+        self.assertEqual(self.compute(frame)[1][-1]["reason"],"有效PE样本不足240个")
+        frame.loc[1,"pe"]=20.
+        self.assertEqual(self.compute(frame)[0][-1],50)
+        prefix=frame.iloc[:-10].copy()
+        before=self.compute(prefix)[0]
+        after=self.compute(frame)[0][:len(prefix)]
+        np.testing.assert_allclose(before,after,equal_nan=True)
+
+    def test_legacy_us_calculations_are_preserved(self):
+        from codex.trend_observer.analysis import add_indicators,enrich_history
+        frame=self.frame();frame["close"]=20.;frame["pe_percentile_override"]=75.
+        for symbol in ["NDX100","SPX"]:
+            result=enrich_history(frame,{"symbol":symbol,"name":symbol,"market":"US","asset_type":"指数"})
+            np.testing.assert_allclose(result.pe_percentile,add_indicators(frame).pe_percentile,equal_nan=True)
+            self.assertNotIn("pe_history",result)
+
+    def test_source_pagination_and_nulls(self):
+        class Response:
+            def __init__(self,data):self.data=data
+            def raise_for_status(self):pass
+            def json(self):return self.data
+        class Session:
+            def __init__(self):self.calls=[]
+            def get(self,url,**kwargs):
+                self.calls.append(kwargs["params"])
+                page=kwargs["params"]["pageNumber"]
+                return Response({"success":True,"result":{"pages":2,"data":[{
+                    "SECURITY_CODE":"600900","TRADE_DATE":f"2026-12-{12-page:02d}",
+                    "PE_TTM":-2.345678 if page==1 else "--","PB_MRQ":0}]}})
+        session=Session()
+        batch=fetch_eastmoney_stock_valuations(session,{"symbol":"sh600900"},"2025-12-11","2026-12-11")
+        self.assertEqual(len(batch.observations),4)
+        self.assertEqual(len(session.calls),2)
+        self.assertIn(-2.345678,[r["value"] for r in batch.observations])
+        self.assertIn(None,[r["value"] for r in batch.observations])
+        self.assertIn(0,[r["value"] for r in batch.observations])
+
+    def test_stock_exact_date_and_methods(self):
+        rows=[{"trade_date":"2026-12-10","valuation_type":"pe","value":12,"source":"eastmoney","methodology":"PE_TTM"},
+              {"trade_date":"2026-12-11","valuation_type":"pb","value":-1.2,"source":"eastmoney","methodology":"PB_MRQ"}]
+        result=stock_valuation_at(rows,"2026-12-11")
+        self.assertIsNone(result["pe"]["value"])
+        self.assertEqual(result["pe"]["trade_date"],"2026-12-10")
+        self.assertEqual(result["pb"]["value"],-1.2)
+        rows[1]["methodology"]="PB_LF"
+        self.assertIsNone(stock_valuation_at(rows,"2026-12-11")["pb"]["value"])
+
+
+class StockStore:
+    def __init__(self, prices):
+        self.prices=prices
+        self.rows={}
+        self.watermark={}
+        self.writes=0
+        self.issues=[]
+    def get_watermark(self,key):return self.watermark
+    def save_watermark(self,row):self.watermark.update(row)
+    def history(self,sid):return self.prices
+    def select(self,*args,**kwargs):return list(self.rows.values())
+    def save_ingestion_source_record(self,row):return "source-record"
+    def save_valuation_rows(self,rows):
+        self.writes+=len(rows)
+        for row in rows:self.rows[(row["trade_date"],row["valuation_type"])]=row
+    def record_quality_issue(self,*args):self.issues.append(args)
+
+
+class StockIngestionTest(unittest.TestCase):
+    def test_independent_metrics_repair_and_repeat_are_idempotent(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from codex.trend_observer.ingestion import MarketSynchronizer
+        from codex.trend_observer.valuation_sources import ValuationBatch
+        asset={"symbol":"sh600900","market":"CN","asset_type":"股票"}
+        prices=[{"trade_date":d.date().isoformat(),"close":20} for d in pd.bdate_range("2025-12-11","2026-12-11")]
+        store=StockStore(prices)
+        observations=[{"trade_date":p["trade_date"],"valuation_type":k,"raw_field":field,"value":10 if k=="pe" else 2,"issue":None}
+            for p in prices for k,field in (("pe","PE_TTM"),("pb","PB_MRQ"))]
+        missing=next(row for row in observations if row["valuation_type"]=="pb")
+        missing.update(value=None,issue="PB缺失")
+        starts=[]
+        def fetch(asset,**kwargs):
+            starts.append(kwargs["start_date"])
+            return ValuationBatch("eastmoney","https://datacenter-web.eastmoney.com","test",[dict(row) for row in observations if row["trade_date"]>=kwargs["start_date"]])
+        now=datetime(2026,12,13,12,tzinfo=ZoneInfo("Asia/Shanghai"))
+        with patch("codex.trend_observer.ingestion.fetch_valuation_batch",side_effect=fetch):
+            sync=MarketSynchronizer(store)
+            first=sync.sync_stock_valuations(asset,now=now)
+            self.assertEqual(first.status,"partial")
+            self.assertIsNone(store.watermark["database_latest_date"])
+            missing.update(value=2,issue=None)
+            repaired=sync.sync_stock_valuations(asset,now=now)
+            self.assertEqual(repaired.status,"succeeded")
+            self.assertEqual(repaired.rows_changed,1)
+            self.assertEqual(starts[1],"2025-12-11")
+            repeated=sync.sync_stock_valuations(asset,now=now)
+            self.assertEqual(repeated.rows_changed,0)
+            self.assertEqual(starts[2],prices[-2]["trade_date"])
+            self.assertEqual(store.watermark["database_latest_date"],"2026-12-11")

@@ -107,7 +107,7 @@ Deno.serve(async (request) => {
     if (section !== "fundamentals") {
       for (let offset = 0; ; offset += 1000) {
         let query = admin.from("asset_daily_signals")
-          .select("trade_date,close,ma20,ma60,ma120,ma200,short_trend,mid_trend,long_trend,pe,pe_percentile,valuation_status")
+          .select("trade_date,close,ma20,ma60,ma120,ma200,short_trend,mid_trend,long_trend,pe,pe_percentile,valuation_status,pe_history")
           .eq("security_id", security.security_id).gte("trade_date", start.toISOString().slice(0, 10))
           .lte("trade_date", historyEnd).order("trade_date");
         if (asset.history_calculation_version || asset.calculation_version) query = query.eq("calculation_version", String(asset.history_calculation_version || asset.calculation_version));
@@ -132,7 +132,7 @@ Deno.serve(async (request) => {
       const peStart = start;
       for (let offset = 0; ; offset += 1000) {
         let query = admin.from("asset_daily_signals")
-          .select("trade_date,pe,pe_percentile,valuation_status")
+          .select("trade_date,pe,pe_percentile,valuation_status,pe_history")
           .eq("security_id", security.security_id).gte("trade_date", peStart.toISOString().slice(0, 10)).lte("trade_date", peEnd)
           .not("pe", "is", null).order("trade_date");
         if (asset.calculation_version) query = query.eq("calculation_version", String(asset.calculation_version));

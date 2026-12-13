@@ -288,3 +288,29 @@ test('aggregated annual detail resolves its identity once rather than repeating 
  assert.equal(detail.dividends.length,1);assert.equal(detail.sources.length,1);
  assert.equal((await db.query('select last_value::int n from annual_identity_reads')).rows[0].n,1);
 });
+
+
+test('valuation-only changes fence market generations and leave annual revisions intact',async t=>{
+ const db=await setup(t);
+ const inputs=await rpc(db,'data_detail_inputs_v2',[sid]);
+ const payload={single_rows:[],annual_rows:[],market:[{trade_date:'2026-12-11',source:'eastmoney',close:20,valuation:{pb:{value:2}}}],market_calculation_version:'market-valuation-v1'};
+ assert.equal(await rpc(db,'data_store_result_v2',[sid,inputs.input_hash,payload,'data-details-v2',inputs.input_revisions]),true);
+ assert.equal((await rpc(db,'data_market_records_v2',[])).items[0].current,true);
+ await db.query("insert into valuation_daily(security_id,trade_date,valuation_type,value,source,methodology) values($1,'2026-12-11','pb',2,'eastmoney','PB_MRQ')",[sid]);
+ const after=await rpc(db,'data_detail_inputs_v2',[sid]);
+ assert.equal(after.valuations.length,1);
+ assert.equal(after.input_revisions.amount,inputs.input_revisions.amount);
+ assert.equal(after.input_revisions.payout,inputs.input_revisions.payout);
+ assert.notEqual(after.input_revisions.market,inputs.input_revisions.market);
+ assert.notEqual(after.input_hash,inputs.input_hash);
+ assert.equal(await rpc(db,'data_store_result_v2',[sid,inputs.input_hash,payload,'data-details-v2',inputs.input_revisions]),false);
+ assert.equal((await rpc(db,'data_market_records_v2',[])).items[0].current,false);
+ assert.equal(await rpc(db,'data_store_result_v2',[sid,after.input_hash,payload,'data-details-v2',after.input_revisions]),true);
+ const hash=await rpc(db,'data_hashes',[sid]);await db.exec('update valuation_daily set value=3');
+ assert.notEqual((await rpc(db,'data_hashes',[sid])).market,hash.market);
+ // The component marker is required even when a legacy writer copied the current revisions.
+ const latest=await rpc(db,'data_detail_inputs_v2',[sid]);delete payload.market_calculation_version;
+ assert.equal(await rpc(db,'data_store_result_v2',[sid,latest.input_hash,payload,'data-details-v2',latest.input_revisions]),true);
+ assert.equal((await rpc(db,'data_market_records_v2',[])).items[0].current,false);
+ await db.exec('set role anon');await assert.rejects(rpc(db,'data_detail_inputs_v2',[sid]),/permission denied/);
+});

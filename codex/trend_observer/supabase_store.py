@@ -293,7 +293,7 @@ class SupabaseStore:
     def valuation_history(self, security_id: str, valuation_type: str = "pe") -> list[dict]:
         return self.select(
             "valuation_daily",
-            select="trade_date,value,source,methodology",
+            select="trade_date,value,source,methodology,valuation_type,issue,fetched_at,ingestion_source_record_id",
             filters={"security_id": f"eq.{security_id}", "valuation_type": f"eq.{valuation_type}"},
             order="trade_date.asc",
         )

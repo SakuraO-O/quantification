@@ -20,7 +20,7 @@ from .valuation_sources import fetch_valuation_batch, valuation_source_name
 
 # v2.2 also clears percentiles when the current PE is missing. Rebuild all
 # historical signals on version changes, even when new market rows arrive.
-CALCULATION_VERSION = "trend-v2.4.0"
+CALCULATION_VERSION = "trend-v2.5.0"
 
 
 def _as_date(value: str | date | None) -> date | None:
@@ -68,7 +68,8 @@ def _merge_valuation_history(market: pd.DataFrame, valuation_rows: list[dict]) -
         result["pe"] = math.nan
         return result
     methodology = valuation.get("methodology", pd.Series("", index=valuation.index)).fillna("")
-    columns = ["date", "pe"]
+    valuation["pe_comparison_basis"] = valuation.get("source", pd.Series("", index=valuation.index)).fillna("").astype(str) + ":" + methodology.astype(str)
+    columns = ["date", "pe", "pe_comparison_basis"]
     if len(valuation) >= 120 and methodology.astype(str).str.contains("monthly_10y").any():
         values = valuation["pe"].to_numpy(dtype=float)
         valuation.loc[:, "pe_percentile_override"] = [
@@ -109,6 +110,8 @@ class MarketSynchronizer:
     def sync_valuation_asset(self, asset: dict, *, now: datetime | None = None, force: bool = False, run_id: str | None = None) -> SyncResult:
         """Persist valuation facts independently; never fail price/trend sync."""
 
+        if asset.get("asset_type") == "股票":
+            return self.sync_stock_valuations(asset, now=now, force=force)
         now = now or datetime.now(MARKET_TIMEZONE)
         configured_source = valuation_source_name(asset)
         key = self.valuation_dataset_key(asset, configured_source or "unavailable")
@@ -201,6 +204,73 @@ class MarketSynchronizer:
             record_issue(key, "valuation_ingestion_failed", str(exc))
             return record_run_item(SyncResult(asset["symbol"], key, "failed", message=str(exc)))
 
+    def sync_stock_valuations(self, asset, *, now=None, force=False):
+        from .valuation_sources import STOCK_METHODS
+        now = now or datetime.now(MARKET_TIMEZONE)
+        sid = security_id(asset["symbol"], asset["market"])
+        key = self.valuation_dataset_key(asset, "eastmoney")
+        watermark = self.store.get_watermark(key) or {}
+        try:
+            prices = self.store.history(sid)
+            if not prices:
+                return SyncResult(asset["symbol"], key, "skipped", message="缺少已结束的行情日")
+            completed = expected_market_date(asset["market"], now, self.is_trading_day)
+            prices = [row for row in prices if str(row["trade_date"]) <= completed.isoformat()
+                      and row.get("close") is not None and math.isfinite(float(row["close"])) and float(row["close"]) > 0]
+            if not prices:
+                return SyncResult(asset["symbol"], key, "skipped", message="缺少已结束的有效行情日")
+            end = max(str(row["trade_date"]) for row in prices)
+            floor = (pd.Timestamp(end) - pd.DateOffset(years=1)).date().isoformat()
+            expected = sorted({str(row["trade_date"]) for row in prices if floor <= str(row["trade_date"]) <= end})
+            existing_rows = self.store.select("valuation_daily", filters={"security_id": f"eq.{sid}"}, order="trade_date.asc")
+            if any(row.get("source") != "eastmoney" for row in existing_rows):
+                raise ValueError("股票估值来源切换须先人工迁移，禁止混合口径")
+            existing = {(str(row["trade_date"]), row["valuation_type"]): row for row in existing_rows}
+            incomplete = [day for day in expected if any(
+                existing.get((day, kind), {}).get("value") is None
+                or existing.get((day, kind), {}).get("methodology") != field
+                for kind, field in STOCK_METHODS.items())]
+            overlap = expected[-2] if len(expected) > 1 else expected[0]
+            start = floor if force or not existing_rows else min(overlap, min(incomplete, default=overlap))
+            with make_session() as session:
+                batch = fetch_valuation_batch(asset, session=session, start_date=start, end_date=end)
+            digest = payload_hash(batch.observations)
+            source_id = self.store.save_ingestion_source_record({
+                "dataset_key": key, "data_type": "valuation_daily", "source": "eastmoney", "provider": "eastmoney",
+                "request_params": {"symbol": asset["symbol"], "start": start, "end": end, "fields": list(STOCK_METHODS.values())},
+                "source_date": max(row["trade_date"] for row in batch.observations),
+                "source_record_id": f"{asset['symbol']}:{start}:{end}", "content_hash": digest,
+                "metadata": {"source_url": batch.source_url, "methodology": batch.methodology,
+                             "observation_count": len(batch.observations), "values": batch.observations}, "fetched_at": now.isoformat(),
+            })
+            rows = []
+            for observation in batch.observations:
+                day, kind = observation["trade_date"], observation["valuation_type"]
+                old = existing.get((day, kind), {})
+                if not old or (None if old.get("value") is None else float(old["value"])) != observation["value"] or old.get("methodology") != observation["raw_field"] or old.get("issue") != observation["issue"]:
+                    row = {"security_id": sid, "trade_date": day, "valuation_type": kind,
+                           "value": observation["value"], "source": "eastmoney", "methodology": observation["raw_field"],
+                           "issue": observation["issue"], "fetched_at": now.isoformat(), "ingestion_source_record_id": source_id}
+                    rows.append(row)
+                    existing[(day, kind)] = row
+            if rows:
+                self.store.save_valuation_rows(rows)
+            missing = {kind: [day for day in expected if existing.get((day, kind), {}).get("value") is None] for kind in STOCK_METHODS}
+            partial = any(missing.values())
+            message = "；".join(f"{STOCK_METHODS[kind]}缺{len(days)}日" for kind, days in missing.items() if days)
+            if partial:
+                self.store.record_quality_issue(key, "warning", "stock_valuation_incomplete", {"missing": missing, "start": floor, "end": end})
+            self.store.save_watermark({"dataset_key": key, "last_attempt_at": now.isoformat(),
+                "last_success_at": now.isoformat(), "source_latest_date": max(row["trade_date"] for row in batch.observations),
+                "database_latest_date": end if not partial else None, "content_hash": digest,
+                "status": "failed" if partial else "normal", "last_error": message or None, "consecutive_failures": 0})
+            return SyncResult(asset["symbol"], key, "partial" if partial else "succeeded", len(batch.observations),
+                              len(rows), min((row["trade_date"] for row in rows), default=None), message)
+        except Exception as exc:
+            self.store.save_watermark({"dataset_key": key, "last_attempt_at": now.isoformat(),
+                "status": "failed", "last_error": str(exc), "consecutive_failures": int(watermark.get("consecutive_failures") or 0) + 1})
+            return SyncResult(asset["symbol"], key, "failed", message=str(exc))
+
     def sync_valuations(self, assets: list[dict], *, trigger_type: str = "schedule", now: datetime | None = None, force: bool = False) -> list[SyncResult]:
         run_id = self.store.start_run("valuation_sync", trigger_type)
         results = []
@@ -267,7 +337,7 @@ class MarketSynchronizer:
                 "short_trend": row.short_trend or None, "mid_trend": row.mid_trend or None, "long_trend": row.long_trend or None,
                 "overall_status": row.overall_status or None, "investment_advice": row.investment_advice or None,
                 "pe": _finite(row.pe), "pe_percentile": _finite(row.pe_percentile),
-                "pe_percentile_period": row.pe_percentile_period or None, "valuation_status": row.valuation_status or None,
+                "pe_percentile_period": row.pe_percentile_period or None, "pe_history": getattr(row, "pe_history", None), "valuation_status": row.valuation_status or None,
                 "dividend_yield": _finite(row.dividend_yield), "calculation_version": CALCULATION_VERSION,
             })
         if rows:
@@ -497,7 +567,7 @@ class MarketSynchronizer:
                         "short_trend": row.short_trend or None, "mid_trend": row.mid_trend or None, "long_trend": row.long_trend or None,
                         "overall_status": row.overall_status or None, "investment_advice": row.investment_advice or None,
                         "pe": _finite(row.pe), "pe_percentile": _finite(row.pe_percentile),
-                        "pe_percentile_period": row.pe_percentile_period or None, "valuation_status": row.valuation_status or None,
+                        "pe_percentile_period": row.pe_percentile_period or None, "pe_history": getattr(row, "pe_history", None), "valuation_status": row.valuation_status or None,
                         "dividend_yield": _finite(row.dividend_yield), "calculation_version": CALCULATION_VERSION,
                     }
                 )
@@ -538,6 +608,12 @@ class MarketSynchronizer:
                     result = scheduled_source(self.store, asset, "market", trigger_type)
                 else:
                     result = self.sync_asset(asset, now=now, force=force, run_id=run_id)
+                    if asset.get("asset_type") == "股票":
+                        valuation = self.sync_stock_valuations(asset, now=now, force=force)
+                        results.append(valuation)
+                        self.store.add_run_item(run_id, dataset_key=valuation.dataset_key, status=valuation.status,
+                            rows_received=valuation.rows_received, rows_changed=valuation.rows_changed,
+                            first_affected_date=valuation.first_affected_date, message=valuation.message)
             except Exception as exc:
                 # Calendar/store failures before the source request must not
                 # prevent unrelated assets from being processed.

@@ -43,7 +43,7 @@ test('dividend summary distinguishes an empty stage from zero and preserves veri
     dividend_yield_issue:'全年分红事项待确认',dividend_detail_issue:'已核验部分，全年分红事项待确认'}]});
   await login(page);await page.locator('.tab[data-view="stock"]').click();
   await expect(page.locator('#stock-body tr')).toHaveCount(1);
-  await expect(page.locator('#stock-body tr td').nth(4)).toContainText('—');
+  await expect(page.locator('#stock-body tr td').nth(7)).toContainText('—');
   await page.locator('#stock-body tr').click();
   await expect(page.locator('.dividend-card .dividend-line strong')).toHaveText(['1.0000 元/股','暂无记录']);
   await expect(page.locator('.dividend-card')).toContainText('已核验部分，全年分红事项待确认');
@@ -252,11 +252,11 @@ test('shows cloud PE history when the current trading day has no PE', async ({ p
   await login(page);
   await expect(page.locator('#dashboard-publication-status')).toBeVisible();
   await page.locator('#index-body tr').click();
-  await expect(page.locator('#detail-content')).toContainText('最近 PE 12.00 · 2026-10-08');
+  await expect(page.locator('#detail-content')).toContainText('2026-10-08 · 最近 PE 12.00');
   await expect(page.locator('#detail-content')).toContainText('PE 尚未更新至行情日');
-  await expect(page.locator('#detail-content')).toContainText('估值数据不足');
+  await expect(page.locator('#detail-content')).toContainText('PE历史覆盖信息未取得');
   await page.locator('[data-range="3"]').first().click();
-  await expect(page.locator('#detail-content')).toContainText('最近 PE 12.00 · 2026-10-08');
+  await expect(page.locator('#detail-content')).toContainText('2026-10-08 · 最近 PE 12.00');
   expect(state.unexpected).toEqual([]);
 });
 
@@ -344,7 +344,7 @@ test('shows published dividend gaps without inventing a zero yield', async ({ pa
   await login(page);
   await page.locator('.tab[data-view="stock"]').click();
   const row = page.locator('#stock-body tr');
-  await expect(row.locator('td[title="分红来源尚未完成近期核验"]').last()).toHaveText('—');
+  await expect(row.locator('td[title="分红来源尚未完成近期核验"]').first()).toHaveText('—');
   await expect(row).not.toContainText('0.00%');
   await row.click();
   await expect(page.locator('#detail-modal .metric-card').filter({ hasText: '股息率' }).locator('b')).toHaveText('—');
@@ -550,15 +550,15 @@ test('stock list follows the compact field contract and latest report never fall
   const stock = {...assets[1], latest_financial_report_period:'2026-09-30', return_3y:0.35, price_return_3y:0.99, total_return_3y:1.2};
   await mockBackend(page,{customAssets:[assets[0],stock,{...stock,symbol:'600001',name:'测试异常',investment_advice:'暂停关注',fundamental_status:'稳健'}, {...stock,symbol:'600002',name:'基本面缺数',fundamental_status:'数据不足'}],detailAssessment:{report_period:'2025-12-31'}});
   await login(page);await page.locator('.tab[data-view="stock"]').click();
-  await expect(page.locator('#stock-view thead th')).toHaveCount(17);
-  await expect(page.locator('#stock-body tr').first().locator('td').nth(15)).toHaveText('+35.00%');
+  await expect(page.locator('#stock-view thead th')).toHaveCount(19);
+  await expect(page.locator('#stock-body tr').first().locator('td').nth(17)).toHaveText('+35.00%');
   await expect(page.locator('#stock-body tr').first().locator('td').last()).toHaveText('2026Q3');
-  expect(await page.locator('#stock-view col').evaluateAll(cols=>cols.map(col=>col.getAttribute('style')))).toHaveLength(17);
+  expect(await page.locator('#stock-view col').evaluateAll(cols=>cols.map(col=>col.getAttribute('style')))).toHaveLength(19);
   await page.locator('#stock-anomaly').check();
   await expect(page.locator('#stock-body tr')).toHaveCount(1);await expect(page.locator('#stock-body tr')).toContainText('测试异常');
   await page.locator('#stock-anomaly').uncheck();await page.locator('#stock-search').fill('长江');
   await page.locator('#stock-body tr').click();
-  await expect(page.locator('.stock-overview > .metric-card')).toHaveCount(5);
+  await expect(page.locator('.stock-overview > .metric-card')).toHaveCount(7);
   await expect(page.locator('.stock-overview .metric-card').filter({hasText:'最新财报报告期'})).toContainText('2026Q3');
   await expect.poll(()=>page.evaluate(()=>stocks[detailIndex].assessment?.report_period)).toBe('2025-12-31');
   await expect(page.locator('.stock-overview .metric-card').filter({hasText:'最新财报报告期'})).toContainText('2026Q3');
@@ -1065,4 +1065,30 @@ test('annual maintenance shows candidate totals and independent profit with comp
  await page.locator('[data-dd-open^="annual:"]').click();await page.locator('[data-dd-form=annual]').click();
  await expect(page.locator('[name=scope_checked]')).toBeChecked();
  await page.screenshot({path:'/tmp/data-alignment-annual-mobile.png'});
+});
+
+
+test('daily valuations retain simple headers, precise sorting and keyboard source hints',async({page})=>{
+ const valuation={pe:{value:22.35,source:'eastmoney',methodology:'PE_TTM',trade_date:'2026-10-10',fetched_at:'2026-10-10T11:00:00Z'},pb:{value:3.2,source:'eastmoney',methodology:'PB_MRQ',trade_date:'2026-10-10',fetched_at:'2026-10-10T11:00:00Z'}};
+ await mockBackend(page,{customAssets:[{...assets[0],pe_history:{start:'2025-01-02',end:'2026-10-10',status:'partial',sample_count:420}},
+ {...assets[1],pe:22.35,pb:3.2,valuation}, {...assets[1],symbol:'600036',name:'招商银行',pe:-1.2,pb:null,valuation:{pe:{...valuation.pe,value:-1.2},pb:{value:null,issue:'PB尚未取得'}}}]});
+ await login(page);
+ await expect(page.locator('#index-body tr')).toHaveCount(1);
+ const percentile=page.locator('#index-body .pe-percentile');
+ await expect(percentile.locator('.pe-track i')).toHaveAttribute('style',/width:40%/);
+ await percentile.locator('.pe-help').focus();
+ await expect(page.locator('#dashboard-research-tooltip')).toContainText('历史不足10年');
+ await page.locator('.tab[data-view="stock"]').click();
+ const headers=await page.locator('.stock-observation-table th').allTextContents();
+ expect(headers.slice(4,8).map(s=>s.replace(/[ ↕↑↓]+$/g,''))).toEqual(['PE','PB','股息率','每股分红']);
+ await page.locator('[data-stock-sort="pe"]').click();
+ const rows=page.locator('#stock-body tr');
+ // First click uses the established descending sort convention.
+ const values=await rows.locator('td:nth-child(5)').allTextContents();
+ expect(values).toEqual(['22.35','-1.20']);
+ const hint=rows.first().locator('td:nth-child(6) .pe-help');await hint.focus();
+ await expect(page.locator('#dashboard-research-tooltip')).toContainText('东方财富 PB（MRQ）');
+ await rows.first().click();
+ await expect(page.locator('#detail-content')).toContainText('PE（TTM）');
+ await expect(page.locator('#detail-content')).toContainText('估值日期：2026-10-10');
 });
