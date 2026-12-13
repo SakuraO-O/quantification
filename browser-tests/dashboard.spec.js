@@ -1093,3 +1093,11 @@ test('daily valuations retain simple headers, precise sorting and keyboard sourc
  await expect(page.locator('#detail-content')).toContainText('PE（TTM）');
  await expect(page.locator('#detail-content')).toContainText('估值日期：2026-10-10');
 });
+
+
+test('legacy daily-index payload exposes unknown coverage without inventing a history window',async({page})=>{
+ await mockBackend(page);await login(page);await expect(page.locator('#index-body tr')).toHaveCount(1);
+ const cell=page.locator('#index-body .pe-percentile .pe-help');await expect(cell).toHaveText('40.00%');
+ await cell.focus();await expect(page.locator('#dashboard-research-tooltip')).toContainText('PE历史覆盖信息未取得');
+ await expect(page.locator('#index-body tr td').nth(7)).toHaveText('可新增');
+});
