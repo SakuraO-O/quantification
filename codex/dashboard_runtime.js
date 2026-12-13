@@ -1269,7 +1269,12 @@
     };
     document.addEventListener("focusin", event => {
       const target=event.target.closest(selector);
-      if(target){const rect=target.getBoundingClientRect();show(target,{clientX:rect.left,clientY:rect.bottom});}
+      if(target)requestAnimationFrame(()=>{
+        // Focus may first scroll a cell into view. Show after that scroll has
+        // cleared old tooltips, so keyboard users retain the new explanation.
+        if(document.activeElement!==target||!target.isConnected)return;
+        const rect=target.getBoundingClientRect();show(target,{clientX:rect.left,clientY:rect.bottom});
+      });
     });
     document.addEventListener("focusout", hide);
     document.addEventListener("scroll", hide, true);

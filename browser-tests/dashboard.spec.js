@@ -1076,6 +1076,7 @@ test('daily valuations retain simple headers, precise sorting and keyboard sourc
  await expect(page.locator('#index-body tr')).toHaveCount(1);
  const percentile=page.locator('#index-body .pe-percentile');
  await expect(percentile.locator('.pe-track i')).toHaveAttribute('style',/width:40%/);
+ await page.evaluate(()=>window.scrollTo(0,0));
  await percentile.locator('.pe-help').focus();
  await expect(page.locator('#dashboard-research-tooltip')).toContainText('历史不足10年');
  await page.locator('.tab[data-view="stock"]').click();
