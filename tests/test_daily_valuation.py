@@ -66,6 +66,13 @@ class DailyValuationTest(unittest.TestCase):
         after=self.compute(frame)[0][:len(prefix)]
         np.testing.assert_allclose(before,after,equal_nan=True)
 
+    def test_stock_valuations_do_not_add_an_unapproved_stock_percentile(self):
+        from codex.trend_observer.analysis import enrich_history
+        frame=self.frame();frame["close"]=20.
+        result=enrich_history(frame,{"symbol":"sh600900","name":"stock","market":"CN","asset_type":"股票"})
+        self.assertTrue(result.pe_percentile.isna().all())
+        self.assertEqual(result.iloc[-1].pe,20.)
+
     def test_legacy_us_calculations_are_preserved(self):
         from codex.trend_observer.analysis import add_indicators,enrich_history
         frame=self.frame();frame["close"]=20.;frame["pe_percentile_override"]=75.

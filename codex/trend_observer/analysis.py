@@ -218,6 +218,9 @@ def enrich_history(frame, asset):
             sessions=frame.attrs.get("trading_sessions"), suspended_dates=frame.attrs.get("verified_suspended_dates", ()))
         data["pe_percentile"] = ranks
         data["pe_history"] = metadata
+    elif asset["asset_type"] == "股票":
+        # Stock PE/PB are source display facts; no stock rank rule was adopted.
+        data["pe_percentile"] = np.nan
     required = ["MA20", "MA60", "MA120", "MA200", "ma20_slope_5d", "ma60_slope_10d", "ma120_slope_20d", "ma200_slope_40d"]
     for column in ["short_trend", "mid_trend", "long_trend", "overall_status", "valuation_status", "investment_advice", "signal_tags"]:
         data[column] = ""
