@@ -104,3 +104,11 @@ test('large signal coverage batches revise each object once and preserve exact n
  await db.exec('update asset_daily_signals set pe_history=pe_history');assert.deepEqual(await rev(db),changed);
  await db.exec("delete from asset_daily_signals where trade_date<'2021-01-01'");assert.equal((await rev(db)).market,changed.market+1);await db.exec('commit');
 });
+
+
+test('fresh migration replay retains the reviewed signal-join trigger rather than reinstalling the earlier body',async t=>{
+ const db=await setup(t);
+ const expected=readFileSync('supabase/migrations/20261213071850_signal_revision_join.sql','utf8').split('as $$')[1].split('$$;')[0];
+ const actual=(await db.query("select prosrc from pg_proc where oid='public.data_revision_changed()'::regprocedure")).rows[0].prosrc;
+ assert.equal(actual,expected);
+});
