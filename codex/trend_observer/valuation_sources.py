@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import time
 import math
+import re
 
 from .data_sources import make_session, fetch_csindex
 from .market_valuation import NASDAQ_PE_URL, SP500_PE_URL, fetch_text, parse_number, parse_worldperatio
@@ -28,6 +29,16 @@ class ValuationBatch:
     source_url: str
     methodology: str
     observations: list[dict]
+
+
+def index_pe_comparison_basis(source, methodology):
+    """Normalize known labels for one source field; keep raw receipt remarks."""
+    if source == "csindex" and methodology in {"provider_reported", "official_rolling_pe_daily"}:
+        return "csindex:peg_daily"
+    if source == "wind_manual" and (methodology == "wind_index_pe_ttm_manual_import" or re.fullmatch(
+            r"Wind daily index valuation; generic headers crosschecked \d{4}-\d{2}-\d{2}", str(methodology))):
+        return "wind_manual:index_pe_ttm_daily"
+    return f"{source}:{methodology}"
 
 
 def valuation_source_name(asset: dict) -> str | None:

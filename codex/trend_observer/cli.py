@@ -17,7 +17,7 @@ from .supabase_store import SupabaseStore
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="趋势观察台数据管道。")
-    parser.add_argument("command", choices=("upgrade-valuations", "data-project", "data-drain", "begin-batch", "retry-morning-publication", "sync-security-metadata", "bootstrap", "sync-market", "sync-valuation", "sync-fundamentals", "rebuild-gem100", "rebuild-manual-index", "publish-dashboard", "review-publish", "dispatch-feishu"))
+    parser.add_argument("command", choices=("rebuild-index-signals", "upgrade-valuations", "data-project", "data-drain", "begin-batch", "retry-morning-publication", "sync-security-metadata", "bootstrap", "sync-market", "sync-valuation", "sync-fundamentals", "rebuild-gem100", "rebuild-manual-index", "publish-dashboard", "review-publish", "dispatch-feishu"))
     parser.add_argument("--data-job")
     parser.add_argument("--review-job")
     parser.add_argument("--review-attempt", type=int)
@@ -70,7 +70,10 @@ def main(argv=None):
     if tracked:
         store.record_batch_task(batch_id, task, "running")
     try:
-        if args.command == "upgrade-valuations":
+        if args.command == "rebuild-index-signals":
+            from .valuation_upgrade import rebuild_index_signals
+            rebuild_index_signals(store)
+        elif args.command == "upgrade-valuations":
             from .valuation_upgrade import upgrade_valuations
             upgrade_valuations(store)
         elif args.command == "data-drain":

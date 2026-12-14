@@ -73,7 +73,7 @@ def calculate_pe_history(frame, market, *, sessions=None, suspended_dates=()):
             reason = "有效PE样本不足240个"
         rank = np.nan if reason else float(((sample < values[position]).sum() + .5 * (sample == values[position]).sum()) / len(sample) * 100)
         info = {"start": str(first.date()) if first is not None else None, "end": str(valid_dates[right - 1].date()) if right > left else None, "as_of": str(day.date()),
-                "sample_count": len(sample), "frequency": "daily", "algorithm": "calendar-midrank-v1",
+                "sample_count": len(sample), "frequency": "daily", "algorithm": "calendar-midrank-v2",
                 "status": "insufficient" if reason else "full" if full else "partial", "reason": reason,
                 "break_start": str(segment.date()) if segment > dates[0] else None,
                 "calendar": {"CN":"XSHG", "HK":"XHKG"}.get(market)}

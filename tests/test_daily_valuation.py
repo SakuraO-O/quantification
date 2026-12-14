@@ -198,3 +198,32 @@ class ValuationUpgradeTest(unittest.TestCase):
                 upgrade_valuations(Mock())
             self.assertEqual(synchronizer.return_value.recalculate_valuation_signals.call_count,2)
             self.assertEqual(refresh.call_count,2)
+
+
+class IndexBasisTest(unittest.TestCase):
+    def test_receipt_dates_and_writer_label_aliases_do_not_reset_identical_pe_history(self):
+        from codex.trend_observer.ingestion import _merge_valuation_history
+        from codex.trend_observer.analysis import enrich_history
+        from codex.trend_observer.valuation_sources import index_pe_comparison_basis
+        for source,first,second in [("wind_manual","wind_index_pe_ttm_manual_import","Wind daily index valuation; generic headers crosschecked 2026-12-10"),
+                                    ("csindex","provider_reported","official_rolling_pe_daily")]:
+            self.assertEqual(index_pe_comparison_basis(source,first),index_pe_comparison_basis(source,second))
+            dates=pd.bdate_range("2025-01-01","2026-12-11")
+            rows=[{"trade_date":day.date().isoformat(),"source":source,"methodology":first if i<300 else second,"value":20.} for i,day in enumerate(dates)]
+            frame=_merge_valuation_history(pd.DataFrame({"date":dates,"close":20.}),rows)
+            frame.attrs['trading_sessions']=list(pd.bdate_range("2014-01-01","2026-12-11"))
+            result=enrich_history(frame,{"name":"index","symbol":"test","asset_type":"指数","market":"CN"})
+            self.assertEqual(result.iloc[-1].pe_percentile,50)
+            self.assertEqual(result.iloc[-1].pe_history['sample_count'],len(dates))
+            self.assertIsNone(result.iloc[-1].pe_history['break_start'])
+        self.assertNotEqual(index_pe_comparison_basis("wind_manual","wind_index_pe_ttm_manual_import"),index_pe_comparison_basis("wind_manual","PE_LF"))
+
+    def test_index_window_repair_never_fetches_or_touches_legacy_us_or_stocks(self):
+        from unittest.mock import Mock
+        from codex.trend_observer.valuation_upgrade import rebuild_index_signals
+        assets=[{"symbol":s,"asset_type":t,"market":"CN"} for s,t in [("000300","指数"),("NDX100","指数"),("SPX","指数"),("sh600900","股票")]]
+        with patch("codex.trend_observer.valuation_upgrade.active_assets",return_value=assets),patch("codex.trend_observer.valuation_upgrade.MarketSynchronizer") as sync:
+            sync.return_value.recalculate_valuation_signals.return_value=500
+            rebuild_index_signals(Mock())
+            sync.return_value.recalculate_valuation_signals.assert_called_once_with(assets[0],None)
+            sync.return_value.sync_stock_valuations.assert_not_called()

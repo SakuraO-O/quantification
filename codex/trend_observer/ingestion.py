@@ -15,7 +15,7 @@ from .config import MARKET_TIMEZONE
 from .data_sources import fetch_history, fetch_unadjusted_stock_history, make_session
 from .freshness import completed_history, expected_market_date, history_is_current
 from .supabase_store import SupabaseStore, payload_hash
-from .valuation_sources import fetch_valuation_batch, valuation_source_name
+from .valuation_sources import fetch_valuation_batch, valuation_source_name, index_pe_comparison_basis
 
 
 # v2.2 also clears percentiles when the current PE is missing. Rebuild all
@@ -68,7 +68,8 @@ def _merge_valuation_history(market: pd.DataFrame, valuation_rows: list[dict]) -
         result["pe"] = math.nan
         return result
     methodology = valuation.get("methodology", pd.Series("", index=valuation.index)).fillna("")
-    valuation["pe_comparison_basis"] = valuation.get("source", pd.Series("", index=valuation.index)).fillna("").astype(str) + ":" + methodology.astype(str)
+    sources = valuation.get("source", pd.Series("", index=valuation.index)).fillna("")
+    valuation["pe_comparison_basis"] = [index_pe_comparison_basis(source, method) for source, method in zip(sources, methodology)]
     columns = ["date", "pe", "pe_comparison_basis"]
     if len(valuation) >= 120 and methodology.astype(str).str.contains("monthly_10y").any():
         values = valuation["pe"].to_numpy(dtype=float)
