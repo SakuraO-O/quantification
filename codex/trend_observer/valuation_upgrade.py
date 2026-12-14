@@ -38,3 +38,21 @@ def upgrade_valuations(store):
             print(f"{asset['symbol']} rebuild failed: {type(exc).__name__}: {exc}", flush=True)
     if failures:
         raise RuntimeError("以下对象未完成升级，未发布快照：" + ",".join(failures))
+
+
+def rebuild_index_signals(store):
+    """Repair only daily-index windows from stored facts, without source calls."""
+    sync, failures = MarketSynchronizer(store), []
+    for asset in active_assets():
+        if asset["asset_type"] != "指数" or asset["symbol"] in {"NDX100", "SPX"}:
+            continue
+        try:
+            count = sync.recalculate_valuation_signals(asset, None)
+            if not count:
+                raise RuntimeError("缺少行情事实")
+            print(f"{asset['symbol']} daily index window rebuilt: {count}", flush=True)
+        except Exception as exc:
+            failures.append(asset["symbol"])
+            print(f"{asset['symbol']} rebuild failed: {exc}", flush=True)
+    if failures:
+        raise RuntimeError("指数窗口尚未完成重算：" + ",".join(failures))
