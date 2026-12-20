@@ -1,0 +1,32 @@
+    .av-kpis,.av-card{border:1px solid #dae4ef;border-radius:12px;background:#fff}.av-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:14px;padding:14px 0}
+    .av-kpis>div{display:grid;align-content:start;gap:6px;padding:0 14px;border-right:1px solid #dae4ef}.av-kpis>div:last-child{border:0}.av-kpi-label,.av-kpis span,.av-kpis small{color:#61788e;font-size:12px}.av-kpis strong{font-size:clamp(20px,2.4vw,29px);line-height:1.15;font-variant-numeric:tabular-nums}.av-kpis small{font-weight:400}
+    .av-kpi-value{display:flex;align-items:baseline;flex-wrap:wrap;column-gap:8px;row-gap:2px}.av-kpi-value strong,.av-kpi-change{white-space:nowrap}.av-kpi-value .neg{color:var(--green)}
+    .av-kpi-change{font-size:12px;font-variant-numeric:tabular-nums}
+    @media(max-width:550px){.av-kpis>div{padding-inline:10px}.av-kpi-value{column-gap:5px}.av-kpi-change{font-size:11px}}
+    .av-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:12px}.av-card{padding:14px;min-width:0}.av-card header{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;margin-bottom:8px}.av-card h4{margin:0;font-size:16px}.av-chart-title{margin:0;font-size:13px}
+    .av-card-wide{grid-column:1/-1}
+    .av-bank-pair{align-items:stretch}.av-bank-pair .av-switch{margin:0 0 0 auto}
+    @media(min-width:761px){
+      .av-bank-pair{row-gap:0}
+      .av-bank-pair > .av-card{display:grid;grid-row:span 3;grid-template-rows:subgrid;row-gap:0}
+    }
+    .av-chart-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+    .av-table-section{margin-top:12px}.av-table{overflow-x:auto;overscroll-behavior-x:contain;border:1px solid #dae4ef;border-radius:8px}
+    .av-table table{width:100%;border-collapse:separate;border-spacing:0;font-size:12px;white-space:nowrap;font-variant-numeric:tabular-nums}
+    .av-table th,.av-table td{text-align:right;padding:7px 10px}.av-table .av-group-start{border-left:1px solid #dae4ef}
+    .av-table thead th{background:#f3f6f9;color:#486583}.av-table thead [scope=colgroup]{text-align:center}.av-table th small{font-size:inherit;font-weight:400;color:#61788e}
+    .av-table .av-year{position:sticky;left:0;z-index:2;text-align:left;background:#fff;box-shadow:1px 0 #dae4ef,4px 0 6px -5px #526e88}.av-table thead .av-year,.av-table tfoot .av-year,.av-table tfoot td{background:#f3f6f9}
+    .av-table tfoot th{border-bottom:1px solid #dae4ef}
+    .av-question,.av-foot{color:#61788e;font-size:12px;line-height:1.55}.av-question{margin:0 0 0 auto;text-align:right}.av-foot{border-top:1px solid #e1e9f1;padding-top:8px;margin:10px 0 0}.av-switch{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.av-switch button{border:1px solid #d5e0ed;background:#fff;border-radius:6px;padding:4px 8px;font-size:12px;color:#486583}.av-switch button[aria-pressed="true"]{background:#e8f0fb;border-color:#abc6e6;color:#225d9d}.av-card [data-av-panel][hidden]{display:none}
+    .av-chart{margin:0;min-width:0}.av-chart-head{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;column-gap:8px;row-gap:3px;margin-bottom:2px}#pane-annual .av-chart canvas{display:block;width:100%;height:155px}.av-legend{color:#526e88;font-size:11px;line-height:1.45;display:flex;justify-content:flex-end;gap:3px 10px;flex-wrap:wrap;margin-left:auto}.av-legend span{display:inline-flex;align-items:center;gap:5px}.av-legend i{background:var(--series);width:14px;height:3px;border-radius:2px}.av-legend i.bar{height:8px;width:9px}
+    @media(max-width:760px){.av-grid,.av-chart-pair{grid-template-columns:minmax(0,1fr)}.av-chart-pair{row-gap:10px}}
+    @media(max-width:760px){.av-kpis{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:14px}.av-kpis>div:nth-child(2){border:0}}
+
+.av-caption{font-size:12px;color:#61788e;margin:0 0 8px}
+.av-cell{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:help;text-decoration:underline dotted;text-underline-offset:3px}
+.av-tip{position:fixed;z-index:20;max-width:min(350px,calc(100vw - 16px));max-height:45vh;overflow:auto;padding:8px 12px;border:1px solid #dae4ef;border-radius:8px;background:#fff;color:#26394c;box-shadow:0 4px 16px #283e5429;font-size:12px;line-height:1.45}
+.av-tip[hidden]{display:none}
+.av-kpis:has(>div:nth-child(3):last-child){grid-template-columns:repeat(3,minmax(0,1fr))}
+
+#detail-content:has(#pane-annual.active) .stock-overview{display:none}
+.av-tip ul{padding-left:18px;margin-block:6px 0}

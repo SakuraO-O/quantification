@@ -42,9 +42,10 @@ class DashboardV2Test(unittest.TestCase):
         self.assertNotIn('href="${escapeHtml(row.document_url)}"', self.runtime)
         self.assertIn('safeBadge(asset.advice)', self.runtime)
         self.assertIn('detailIssue(asset.dividendDetailIssue || asset.dividendYieldIssue)', self.runtime)
-        self.assertIn('escapeHtml(assessment.report_period)', self.runtime)
+        annual = (self.root / "codex/dashboard_annual.js").read_text()
+        self.assertIn("escape(data?.status", annual)
+        self.assertIn("escape(entry.reason)", annual)
         self.assertIn('escapeHtml(asset.dataIssue', self.runtime)
-        self.assertIn('safeStatusCard("分红保障", profile.pillars[0])', self.runtime)
 
     def test_style_and_allocation_render_only_in_runtime(self):
         self.assertNotIn("function renderAllocation()", self.html)

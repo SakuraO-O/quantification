@@ -7,6 +7,7 @@ from contextlib import nullcontext
 
 import pandas as pd
 
+from .annual import build_annual
 from .config import ASSETS, MARKET_TIMEZONE, STYLE_COMPASS_PAIRS
 from .dividends import annual_dividend_summary, reviewed_annual_dividend_summary
 from .ingestion import CALCULATION_VERSION
@@ -54,29 +55,34 @@ class DashboardPublisher:
             filters={"security_id": f"eq.{sid}", "report_period": "not.is.null", "is_current": "eq.true"},
         )
 
-    def _quarterly(self, sid: str, listing_date: str | None = None, as_of: str | None = None) -> dict:
+    def _fundamental_inputs(self, sid: str):
         filters = {"security_id": f"eq.{sid}"}
         facts = self.store.select(
             "financial_facts",
             select="financial_fact_id,report_period,metric_code,value,unit,period_type,version,review_data,announcement_date,source_document_id,is_current,verification_status",
             filters=filters | {"is_current": "eq.true"},
-            order="report_period.asc,metric_code.asc",
+            order="report_period.asc,metric_code.asc,financial_fact_id.asc",
         )
         events = self.store.select(
             "dividend_events",
-            select="report_period,fiscal_year,announcement_id,plan_key,event_stage,cash_dividend_per_share,cash_dividend_total,approval_basis,approval_date,ex_date,announcement_date,source_document_id,is_current,verification_status,review_data",
+            select="dividend_event_id,version,superseded_by_plan_key,report_period,fiscal_year,announcement_id,plan_key,event_stage,cash_dividend_per_share,cash_dividend_total,approval_basis,approval_date,ex_date,announcement_date,source_document_id,is_current,verification_status,review_data",
             filters=filters | {"is_current": "eq.true"},
+            order="dividend_event_id.asc",
         )
         documents = self.store.select(
             "source_documents",
-            select="source_document_id,source,announcement_date,document_url,document_type,report_period",
-            filters=filters,
+            select="source_document_id,source,announcement_date,document_url,document_type,report_period,title,content_hash,evidence_scope",
+            filters=filters, order="source_document_id.asc",
         )
         reviews = self.store.select(
             "dividend_year_reviews",
-            select="fiscal_year,status,source_document_id,zero_confirmed,evidence_scope",
-            filters=filters,
+            select="fiscal_year,status,source_document_id,zero_confirmed,evidence_scope,version",
+            filters=filters, order="fiscal_year.asc",
         )
+        return facts, events, documents, reviews
+
+    def _quarterly(self, sid: str, listing_date: str | None = None, as_of: str | None = None, *, inputs=None) -> dict:
+        facts, events, documents, reviews = inputs if inputs is not None else self._fundamental_inputs(sid)
         metadata = reporting_metadata(facts, documents, as_of) if as_of else {}
         if as_of:
             documents = available_documents(facts, documents, as_of)
@@ -315,12 +321,15 @@ class DashboardPublisher:
                     assessment = FundamentalSynchronizer(self.store).current_assessment(asset)
                 else:
                     assessment = self._latest_fundamental_assessment(asset["security_id"])
+                inputs = self._fundamental_inputs(asset["security_id"])
                 record |= {
                     "latest_announcement_date": max((row.get("announcement_date") for row in dividends if row.get("announcement_date")), default=None),
                     "fundamental_assessment": assessment,
                     "fundamental_status": (assessment or {}).get("fundamental_status", "数据不足"),
                     "dividend_safety_status": (assessment or {}).get("dividend_safety_status", "数据不足"),
-                    "quarterly": self._quarterly(asset["security_id"], asset.get("listing_date"), signal.get("trade_date")),
+                    "quarterly": self._quarterly(asset["security_id"], asset.get("listing_date"), signal.get("trade_date"),
+                                                 inputs=inputs),
+                    "annual": build_annual(asset, *inputs, now.date()),
                 }
                 record |= record["quarterly"].get("reporting", {})
                 record |= self._reporting_issues(asset, record, signal["trade_date"])

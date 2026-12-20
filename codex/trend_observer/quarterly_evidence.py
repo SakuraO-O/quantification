@@ -10,17 +10,19 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 import hashlib
 import re
+from uuid import NAMESPACE_URL, uuid5
 from urllib.parse import urlparse
 
 import requests
 
+from .annual import ANNUAL_PERCENT, ANNUAL_REVIEW_METRICS, POINT_METRICS
 from .assets import security_id
 from .quarterly import METRICS, _quarter
 from .supabase_store import SupabaseStore
 
 
 OFFICIAL_HOSTS = {
-    "static.cninfo.com.cn", "www.cninfo.com.cn", "www.sse.com.cn",
+    "static.cninfo.com.cn", "dataclouds.cninfo.com.cn", "www.cninfo.com.cn", "www.sse.com.cn",
     "www.szse.cn", "disc.static.szse.cn",
 }
 ROLES = {"proposal", "authorization", "approval", "implementation", "correction"}
@@ -81,11 +83,15 @@ def import_quarterly_evidence(store: SupabaseStore, manifest: dict, fetch_docume
     facts = []
     for item in manifest.get("facts", []):
         metric, period = str(item["metric_code"]), _checked_date(item["report_period"])
-        if metric not in METRICS or item["document"] not in documents:
+        if (metric not in METRICS and metric not in ANNUAL_REVIEW_METRICS) or item["document"] not in documents:
             raise ValueError("财报指标或公告键无效")
         q = _quarter(period)
         independent = metric == "roe" and item["period_type"] == "single_quarter"
-        point = metric == "asset_liability_ratio" and item["period_type"] == "quarter_end"
+        point = metric in POINT_METRICS and item["period_type"] == "quarter_end"
+        if metric in ANNUAL_REVIEW_METRICS and (q != 4 or item["period_type"] !=
+                                               ("quarter_end" if metric in POINT_METRICS else "annual")):
+            raise ValueError("年度新增指标必须使用完整年报或年末期间")
+        unit = METRICS[metric][1] if metric in METRICS else "percent" if metric in ANNUAL_PERCENT else "CNY"
         if q is None or (not independent and not point and item["period_type"] != ("annual" if q == 4 else "year_to_date")):
             raise ValueError("财报报告期与累计/年度口径不一致")
         if metric == "asset_liability_ratio":
@@ -98,11 +104,22 @@ def import_quarterly_evidence(store: SupabaseStore, manifest: dict, fetch_docume
                      "value": _checked_amount(item["value"]), "review_data": {"revision_basis": metadata.get("revision_basis")}}
             if not independent_roe(probe, {item["document"]: {"normalized_facts": [evidence]}}):
                 raise ValueError("单季ROE缺少期间、未年化、加权或修订依据")
-        if documents[item["document"]]["report_period"] != period:
+        if metric in ANNUAL_REVIEW_METRICS and not (documents[item["document"]]["document_type"] in
+                                                  ("annual_report", "financial_report")):
+            raise ValueError("年度新增指标需正式年报或审计财报")
+        if metric == "capital_expenditure" and Decimal(_checked_amount(item["value"])) < 0:
+            raise ValueError("资本开支使用正向支出额")
+        document = documents[item["document"]]
+        comparative = metadata.get("revision_basis") in ("reported_comparative", "restated_comparative")
+        if comparative and (q != 4 or document["document_type"] != "annual_report"
+                            or document["report_period"] <= period or item["period_type"] not in ("annual", "quarter_end")
+                            or (metadata["revision_basis"] == "restated_comparative" and not metadata.get("comparability_key"))):
+            raise ValueError("年报比较数据缺少明确的比较期间或修订口径")
+        if not comparative and document["report_period"] != period:
             raise ValueError("财报数值的报告期与正式公告不一致")
-        facts.append({**item, "report_period": period, "value": _checked_amount(item["value"])})
+        facts.append({**item, "report_period": period, "unit": unit, "value": _checked_amount(item["value"])})
         documents[item["document"]]["normalized_facts"].append({**metadata, "metric_code": metric,
-          "report_period": period,"period_type": item["period_type"],"value": _checked_amount(item["value"]),"unit": METRICS[metric][1]})
+          "report_period": period,"period_type": item["period_type"],"value": _checked_amount(item["value"]),"unit": unit})
     events = []
     for item in manifest.get("dividends", []):
         period = _checked_date(item["report_period"])
@@ -118,7 +135,20 @@ def import_quarterly_evidence(store: SupabaseStore, manifest: dict, fetch_docume
         if not isinstance(item.get("supersedes_candidates"), list):
             raise ValueError("须列明本方案替代的候选公告编号；没有时填写空列表")
         per_share = Decimal(_checked_amount(item["cash_dividend_per_share"]))
-        cash_total = Decimal(_checked_amount(item["cash_dividend_total"]))
+        raw_total = item.get("cash_dividend_total")
+        total_basis = {"method": "disclosed_total"}
+        if raw_total is None:
+            shares = Decimal(_checked_amount(item.get("participating_shares")))
+            share_document = item.get("participating_shares_document")
+            if shares <= 0 or shares != shares.to_integral_value() or not any(
+                    r["key"] == share_document and r["role"] in {"approval", "implementation", "correction"} for r in refs):
+                raise ValueError("缺少同方案实际参与分配股数及正式依据")
+            if documents[share_document]["report_period"] != period:
+                raise ValueError("参与分配股数的公告所属报告期不符")
+            raw_total = per_share * shares
+            total_basis = {"method": "participating_shares", "participating_shares": str(shares),
+                           "participating_shares_document": share_document}
+        cash_total = Decimal(_checked_amount(raw_total))
         if per_share < 0 or cash_total < 0:
             raise ValueError("分红金额不能为负")
         if stage == "approved" and item.get("approval_basis") not in (
@@ -141,7 +171,13 @@ def import_quarterly_evidence(store: SupabaseStore, manifest: dict, fetch_docume
                     raise ValueError("送转股比例不能为负")
         if int(item["fiscal_year"]) != date.fromisoformat(period).year:
             raise ValueError("分红所属年度与报告期不一致")
-        events.append({**item, "report_period": period})
+        approval_date = item.get("approval_date")
+        if approval_date:
+            approval_date = _checked_date(approval_date)
+        elif stage == "approved":
+            approval_date = max(documents[ref["key"]]["announcement_date"] for ref in refs if ref["role"] == "approval")
+        events.append({**item, "cash_dividend_total": str(cash_total), "report_period": period,
+                       "cash_total_basis": total_basis, "approval_date": approval_date})
     reviews = []
     for item in manifest.get("year_reviews", []):
         if item["document"] not in documents or item["status"] not in ("pending", "authorization_only", "complete"):
@@ -163,7 +199,7 @@ def import_quarterly_evidence(store: SupabaseStore, manifest: dict, fetch_docume
     event_history: dict[str, list[dict]] = {}
     candidates: dict[str, list[dict]] = {}
     for row in store.select("dividend_events",
-                            select="dividend_event_id,announcement_id,fiscal_year,plan_key,version,event_stage,report_period,approval_basis,cash_dividend_per_share,cash_dividend_total,source_document_id,ex_date,bonus_shares_per_share,transfer_shares_per_share,share_basis_date,is_current,verification_status",
+                            select="dividend_event_id,announcement_id,fiscal_year,plan_key,version,event_stage,report_period,approval_basis,approval_date,review_data,cash_dividend_per_share,cash_dividend_total,source_document_id,ex_date,bonus_shares_per_share,transfer_shares_per_share,share_basis_date,is_current,verification_status",
                             filters={"security_id": f"eq.{sid}"}, order="dividend_event_id.asc"):
         if row.get("plan_key"):
             event_history.setdefault(str(row["plan_key"]), []).append(row)
@@ -196,14 +232,31 @@ def import_quarterly_evidence(store: SupabaseStore, manifest: dict, fetch_docume
                 and prior["source_document_id"] == document_id
                 and prior.get("verification_status") == "verified"):
             continue
+        comparative = (item.get("period_metadata") or {}).get("revision_basis") in ("reported_comparative", "restated_comparative")
+        if (item["metric_code"] in ANNUAL_REVIEW_METRICS or comparative) and hasattr(store, "rpc"):
+            if prior is None:
+                observed = store.observe_review_fact("financial", sid, {
+                    "report_period": item["report_period"], "metric_code": item["metric_code"],
+                    "period_type": item["period_type"], "unit": item["unit"], "value": item["value"],
+                    "announcement_date": documents[item["document"]]["announcement_date"],
+                }, document_id)
+                prior = store.select("financial_facts", filters={"financial_fact_id": f"eq.{observed['id']}"}, limit=1)[0]
+            request_id = str(uuid5(NAMESPACE_URL, f"{prior['financial_fact_id']}:{document_id}:{item['value']}"))
+            result = store.rpc("financial_save", {"p_payload": {
+                "request_id": request_id, "id": prior["financial_fact_id"], "version": prior["version"],
+                "mode": "edit", "value": item["value"], "evidence_id": document_id,
+            }, "p_actor": reviewer})
+            written["facts"] += not result.get("replayed", False)
+            continue
         created = store.insert("financial_facts", {
             "security_id": sid, "report_period": item["report_period"], "metric_code": item["metric_code"],
-            "value": item["value"], "unit": METRICS[item["metric_code"]][1],
+            "value": item["value"], "unit": item["unit"],
             "period_type": item["period_type"], "announcement_date": documents[item["document"]]["announcement_date"],
             "source_document_id": document_id, "version": max((int(row["version"]) for row in history), default=0) + 1,
             "verification_status": "verified", "verified_by": reviewer, "verified_at": checked_at,
             "is_current": False,
-            "review_data": {"revision_basis": (item.get("period_metadata") or {}).get("revision_basis")},
+            "review_data": {key: (item.get("period_metadata") or {}).get(key)
+                            for key in ("revision_basis", "comparability_key")},
         })[0]
         try:
             if prior:
@@ -227,11 +280,18 @@ def import_quarterly_evidence(store: SupabaseStore, manifest: dict, fetch_docume
         main_id = document_ids[refs[-1]["key"]]
         amount = _checked_amount(item["cash_dividend_per_share"])
         total = _checked_amount(item["cash_dividend_total"])
+        total_basis = dict(item["cash_total_basis"])
+        if total_basis.get("participating_shares_document"):
+            total_basis["participating_shares_document"] = document_ids[total_basis["participating_shares_document"]]
         if (prior and prior["event_stage"] == item["event_stage"]
                 and Decimal(str(prior["cash_dividend_per_share"])) == Decimal(amount)
+                and prior["cash_dividend_total"] is not None
                 and Decimal(str(prior["cash_dividend_total"])) == Decimal(total)
                 and prior["report_period"] == item["report_period"]
                 and prior.get("approval_basis") == item.get("approval_basis")
+                and prior.get("approval_date") == item.get("approval_date")
+                and (item["cash_total_basis"]["method"] == "disclosed_total" or
+                     (prior.get("review_data") or {}).get("cash_total_basis") == total_basis)
                 and prior.get("ex_date") == item.get("ex_date")
                 and prior.get("share_basis_date") == item.get("share_basis_date")
                 and Decimal(str(prior.get("bonus_shares_per_share") or 0)) == Decimal(str(item.get("bonus_shares_per_share") or 0))
@@ -244,7 +304,8 @@ def import_quarterly_evidence(store: SupabaseStore, manifest: dict, fetch_docume
             "plan_key": key, "version": max((int(row["version"]) for row in history), default=0) + 1,
             "event_stage": item["event_stage"], "announcement_id": documents[refs[-1]["key"]]["source_record_id"],
             "cash_dividend_per_share": amount, "cash_dividend_total": total,
-            "approval_basis": item.get("approval_basis"), "ex_date": item.get("ex_date"),
+            "approval_basis": item.get("approval_basis"), "approval_date": item.get("approval_date"),
+            "review_data": {"cash_total_basis": total_basis}, "ex_date": item.get("ex_date"),
             "bonus_shares_per_share": item.get("bonus_shares_per_share"),
             "transfer_shares_per_share": item.get("transfer_shares_per_share"),
             "share_basis_date": item.get("share_basis_date"),
