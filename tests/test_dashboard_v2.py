@@ -41,7 +41,10 @@ class DashboardV2Test(unittest.TestCase):
         self.assertIn('["http:", "https:"].includes(url.protocol)', self.runtime)
         self.assertNotIn('href="${escapeHtml(row.document_url)}"', self.runtime)
         self.assertIn('safeBadge(asset.advice)', self.runtime)
-        self.assertIn('detailIssue(asset.dividendDetailIssue || asset.dividendYieldIssue)', self.runtime)
+        disclosure = self.runtime.split("  function detailDisclosure(", 1)[1].split("  function stockValuationCard(", 1)[0]
+        self.assertIn("escapeHtml(text)", disclosure)
+        self.assertIn("map(detailIssue)", disclosure)
+        self.assertIn("${escapeHtml(text)}</small>", self.runtime)
         annual = (self.root / "codex/dashboard_annual.js").read_text()
         self.assertIn("escape(data?.status", annual)
         self.assertIn("escape(entry.reason)", annual)

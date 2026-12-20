@@ -432,15 +432,16 @@ test('keeps missing production allocation and style score visibly unavailable', 
 });
 
 test('shows published dividend gaps without inventing a zero yield', async ({ page }) => {
+  const issue = '分红来源尚未完成近期核验 <em>待确认</em>';
   await mockBackend(page, { customAssets: [assets[0], {
     ...assets[1], dividend_yield: null, last_year_dividend: null,
     implemented_dividend_per_share: null, approved_dividend_per_share: null,
-    dividend_yield_status: '数据不足', dividend_yield_issue: '分红来源尚未完成近期核验'
+    dividend_yield_status: '数据不足', dividend_yield_issue: issue
   }] });
   await login(page);
   await page.locator('.tab[data-view="stock"]').click();
   const row = page.locator('#stock-body tr');
-  await expect(row.locator('td[title="分红来源尚未完成近期核验"]').first()).toHaveText('—');
+  await expect(row.getByTitle(issue).first()).toHaveText('—');
   await expect(row).not.toContainText('0.00%');
   await row.click();
   await expect(page.locator('#detail-modal .metric-card').filter({ hasText: '股息率' }).locator('b')).toHaveText('—');
@@ -448,7 +449,8 @@ test('shows published dividend gaps without inventing a zero yield', async ({ pa
   await expect(dividend).toHaveText('—');
   await dividend.click();
   await expect(page.locator('#stock-detail-dividend:popover-open dd')).toHaveText(['—','—']);
-  await expect(page.locator('#stock-detail-dividend')).toContainText('分红来源尚未完成近期核验');
+  await expect(page.locator('#stock-detail-dividend')).toContainText(issue);
+  await expect(page.locator('#stock-detail-dividend em')).toHaveCount(0);
 });
 
 test('renders published quarterly figures, switches metrics, and shows source labels', async ({ page }) => {
