@@ -789,6 +789,85 @@
   function detailMetric(label, value, related = "", issue = "") {
     return `<div class="metric-card"><small>${label}</small><div class="detail-value-row"><b>${value}</b>${related}</div>${detailIssue(issue)}</div>`;
   }
+  function detailDisclosure(key, label, value, rows, issues, note = "") {
+    const id = `stock-detail-${key}`;
+    return `<div class="metric-card"><small>${escapeHtml(label)}</small><div class="detail-value-row">
+      <button type="button" class="detail-disclosure" popovertarget="${id}" aria-expanded="false" aria-label="${escapeHtml(`${label} ${value} 明细`)}"><b>${value}</b></button>${note}</div>
+      <div id="${id}" class="detail-disclosure-panel" popover><dl>${rows.map(([name, text]) =>
+        `<div><dt>${escapeHtml(name)}</dt><dd>${escapeHtml(text)}</dd></div>`).join("")}</dl>
+        ${[...new Set(issues.filter(Boolean))].map(detailIssue).join("")}</div></div>`;
+  }
+  function stockValuationCard(asset, key, label) {
+    const valuation = asset.valuation?.[key];
+    const time = publicationTime(valuation?.fetched_at, "");
+    const source = valuation?.source === "eastmoney" ? "东方财富" : valuation?.source;
+    const rows = [["来源", source || "未取得"], ["估值日期", valuation?.trade_date || "未取得"]];
+    if (time) rows.push(["取数时间（北京时间）", time]);
+    const issue = numberOr(asset[key]) === null
+      ? valuation?.issue || (asset.dataStatus === "delayed" ? asset.dataIssue : null) || "尚未取得当日估值"
+      : null;
+    return detailDisclosure(key, label, num(asset[key]), rows, [issue]);
+  }
+  function stockDividendCard(asset) {
+    const stages = [
+      ["已实施", numberOr(asset.implementedDividend), asset.implementedDividendStatus],
+      ["已批准未实施", numberOr(asset.approvedDividend), asset.approvedDividendStatus],
+    ];
+    const unavailable = status => status === "暂无记录" || status === "方案待批准" || status === "待核对";
+    const amounts = stages.filter(([, amount, status]) => amount !== null && !unavailable(status));
+    const finalAmount = numberOr(asset.div);
+    const known = finalAmount === null && amounts.some(([, amount]) => amount > 0);
+    const displayAmount = known ? amounts.reduce((sum, [, amount]) => sum + amount, 0) : finalAmount;
+    const money = amount => amount === null ? "—" : `${dividendAmount(amount)} 元/股`;
+    const rows = stages.map(([label, amount, status]) => [
+      label, status === "暂无记录" ? status : money(unavailable(status) ? null : amount),
+    ]);
+    const issues = [asset.dividendDetailIssue, asset.dividendReferenceIssue];
+    if (displayAmount === null || known) issues.push(asset.dividendDetailIssue || asset.dividendYieldIssue ||
+      (known ? "全年分红事项待确认" : "尚无可用的已核验分红金额"));
+    if (stages.some(([, , status]) => status === "方案待批准")) issues.push("方案待批准");
+    const label = asset.dividendFiscalYear ? `${asset.dividendFiscalYear}年每股分红` : "年报年度每股分红";
+    return detailDisclosure("dividend", label, money(displayAmount), rows, issues,
+      known ? '<span class="detail-meta">已知部分</span>' : "");
+  }
+  function bindOverviewDisclosures(dialog) {
+    for (const button of dialog.querySelectorAll(".detail-disclosure")) {
+      const card = button.closest(".metric-card");
+      const panel = button.popoverTargetElement;
+      function show() {
+        if (!panel.matches(":popover-open")) panel.showPopover({source: button});
+        const anchor = button.getBoundingClientRect();
+        const {width, height} = panel.getBoundingClientRect();
+        const left = Math.max(8, Math.min(anchor.left, innerWidth - width - 8));
+        const top = anchor.bottom + height + 8 <= innerHeight ? anchor.bottom : Math.max(8, anchor.top - height);
+        panel.style.left = `${left}px`;
+        panel.style.top = `${top}px`;
+      }
+      button.addEventListener("pointerenter", event => {
+        if (event.pointerType === "mouse" && !dialog.querySelector(".detail-disclosure-panel:popover-open[data-pinned]")) show();
+      });
+      card.addEventListener("pointerleave", () => {
+        if (!panel.hasAttribute("data-pinned") && panel.matches(":popover-open")) panel.hidePopover();
+      });
+      button.addEventListener("click", event => {
+        event.preventDefault();
+        if (panel.hasAttribute("data-pinned")) {
+          panel.hidePopover();
+        } else {
+          show();
+          panel.dataset.pinned = "";
+        }
+      });
+      panel.addEventListener("beforetoggle", event => {
+        const open = event.newState === "open";
+        button.setAttribute("aria-expanded", String(open));
+        if (!open) delete panel.dataset.pinned;
+      });
+    }
+  }
+  function closeOverviewDisclosure() {
+    document.querySelector(".detail-disclosure-panel:popover-open")?.hidePopover();
+  }
   function priceChartMarkup(asset, type) {
     const chip = (key,value,label,active) => `<button class="chart-chip ${active ? "active" : ""}" data-${key}="${value}" aria-pressed="${active}">${label}</button>`;
     const priceLabel = type === "stock" ? "收盘（前复权）" : "收盘";
@@ -799,25 +878,25 @@
       <canvas id="price-chart"></canvas><p class="data-note" id="history-count"></p></div>`;
   }
   window.stockDetail = function stockDetailFromApi(asset) {
-    const part = (value,status) => ["暂无记录","方案待批准"].includes(status) ? escapeHtml(status) : `${dividendAmount(value)} <small>元/股</small>`;
     const year = escapeHtml(asset.dividendFiscalYear || "—");
     const yieldValue = numberOr(asset.yield);
     const missing = asset.dataStatus === "delayed" ? asset.dataIssue || "行情延迟" : "";
     const overview = [
-      ...["pe","pb"].map(key=>detailMetric(key==="pe"?"PE（TTM）":"PB（MRQ）",stockValuationCell(asset,key),"",stockValuationText(asset,key))),
       detailMetric("趋势建议", safeBadge(asset.advice), "", missing),
       detailMetric("综合状态", safeTrendBadge(asset.status), "", missing),
+      stockValuationCard(asset, "pe", "PE（TTM）"),
+      stockValuationCard(asset, "pb", "PB（MRQ）"),
       detailMetric("股息率", yieldValue === null ? "—" : yieldValue.toFixed(2)+"%", `<span class="detail-meta">${year}年度</span>`, yieldValue === null ? asset.dividendYieldIssue || missing || "分红数据不足" : ""),
-      detailMetric("最新财报报告期", escapeHtml(reportLabel(asset.period)), "", asset.reportIssue || (asset.period ? "" : "尚无已入库定期报告"))
+      detailMetric("最新财报报告期", escapeHtml(reportLabel(asset.period)), "", asset.reportIssue || (asset.period ? "" : "尚无已入库定期报告")),
+      stockDividendCard(asset),
     ];
-    overview.push(`<div class="metric-card dividend-card"><small>${year}年每股分红</small><div class="dividend-line"><span>已实施</span><strong>${part(asset.implementedDividend,asset.implementedDividendStatus)}</strong></div><div class="dividend-line"><span>已批准未实施</span><strong>${part(asset.approvedDividend,asset.approvedDividendStatus)}</strong></div>${detailIssue(asset.dividendDetailIssue || asset.dividendYieldIssue)}${detailIssue(asset.dividendReferenceIssue)}</div>`);
     const sourceRows = Array.isArray(asset.sources) ? asset.sources : [];
     const sourceList = sourceRows.map(row => {
       const href = safeExternalHref(row.document_url), title = escapeHtml(row.title || row.source_record_id);
       return `<li>${href ? `<a href="${href}" target="_blank" rel="noopener noreferrer">${title}</a>` : title} · ${escapeHtml(row.announcement_date)}</li>`;
     }).join("");
-    return `<div class="detail-fixed"><div class="overview-grid stock-overview">${overview.join("")}</div><div class="modal-tabs"><button class="modal-tab active" data-pane="price">价格与趋势</button><button class="modal-tab" data-pane="annual">基本面—年度</button><button class="modal-tab" data-pane="quarter">基本面—季度</button><button class="modal-tab" data-pane="source">数据说明</button></div></div>
-      <div class="detail-scroll"><div class="modal-pane active" id="pane-price">${priceChartMarkup(asset,"stock")}</div><div class="modal-pane" id="pane-annual">${annualResearch(asset)}</div><div class="modal-pane" id="pane-quarter">${window.TrendQuarterly.pane(asset.quarterly)}</div><div class="modal-pane" id="pane-source"><div class="chart-box"><p>行情数据截至：${escapeHtml(asset.lastValidDate || asset.date)}</p><p>最新财报报告期：${escapeHtml(reportLabel(asset.period))}</p><p>分红参考年度：${year}</p><p>价格口径：前复权 · 基准日 ${escapeHtml(asset.priceBasisDate || asset.lastValidDate || asset.date)}</p><ul>${sourceList}</ul></div></div></div>`;
+    return `<div class="detail-fixed"><nav class="modal-tabs" aria-label="股票详情页签"><button class="modal-tab active" data-pane="price">价格与趋势</button><button class="modal-tab" data-pane="annual">基本面—年度</button><button class="modal-tab" data-pane="quarter">基本面—季度</button><button class="modal-tab" data-pane="source">数据说明</button></nav></div>
+      <div class="detail-scroll"><div class="modal-pane active" id="pane-price"><div class="overview-grid stock-overview">${overview.join("")}</div>${priceChartMarkup(asset,"stock")}</div><div class="modal-pane" id="pane-annual">${annualResearch(asset)}</div><div class="modal-pane" id="pane-quarter">${window.TrendQuarterly.pane(asset.quarterly)}</div><div class="modal-pane" id="pane-source"><div class="chart-box"><p>行情数据截至：${escapeHtml(asset.lastValidDate || asset.date)}</p><p>最新财报报告期：${escapeHtml(reportLabel(asset.period))}</p><p>分红参考年度：${year}</p><p>价格口径：前复权 · 基准日 ${escapeHtml(asset.priceBasisDate || asset.lastValidDate || asset.date)}</p><ul>${sourceList}</ul></div></div></div>`;
   };
 
   window.indexDetail = function indexDetailFromApi(asset) {
@@ -959,7 +1038,7 @@
     const annualScroll = document.querySelector("#pane-annual .av-table")?.scrollLeft || 0;
     const template = document.createElement("div");
     template.innerHTML = stockDetail(asset);
-    for (const selector of [".overview-grid", "#pane-annual", "#pane-quarter", "#pane-source"]) {
+    for (const selector of ["#pane-annual", "#pane-quarter", "#pane-source"]) {
       const current = document.querySelector(`#detail-content ${selector}`);
       const updated = template.querySelector(selector);
       if (current && updated) current.replaceChildren(...updated.childNodes);
@@ -1011,6 +1090,7 @@
     });
   }
   openDetail = function openDetailWithApi(type, index) {
+    closeOverviewDisclosure();
     document.querySelector("#dashboard-chart-tooltip")?.remove();
     const wasOpen = document.querySelector("#detail-modal").open;
     const pane = wasOpen && type === "stock" && detailType === "stock"
@@ -1022,6 +1102,7 @@
     dialog.classList.toggle("detail-stock", type === "stock");
     dialog.classList.toggle("detail-index", type === "index");
     originalOpenDetail(type, index);
+    if (type === "stock") bindOverviewDisclosures(dialog);
     if (pane && pane !== "price") {
       document.querySelectorAll(".modal-tab").forEach(tab => tab.classList.toggle("active", tab.dataset.pane === pane));
       document.querySelectorAll(".modal-pane").forEach(item => item.classList.toggle("active", item.id === `pane-${pane}`));
@@ -1040,9 +1121,14 @@
     requestDetailSection(asset, type, "history", generation);
   };
   document.querySelector("#detail-modal").addEventListener("close", () => { detailGeneration += 1; document.querySelector("#dashboard-chart-tooltip")?.remove(); });
-  document.querySelector("#detail-modal").addEventListener("scroll", () => document.querySelector("#dashboard-chart-tooltip")?.remove(), true);
-  window.addEventListener("resize", () => {document.querySelector("#dashboard-chart-tooltip")?.remove();redrawActivePriceChart();});
+  document.querySelector("#detail-modal").addEventListener("scroll", event => {
+    if (event.target.closest(".detail-disclosure-panel")) return;
+    closeOverviewDisclosure();
+    document.querySelector("#dashboard-chart-tooltip")?.remove();
+  }, true);
+  window.addEventListener("resize", () => {closeOverviewDisclosure();document.querySelector("#dashboard-chart-tooltip")?.remove();redrawActivePriceChart();});
   document.addEventListener("click", event => {
+    if (event.target.closest(".modal-tab")) closeOverviewDisclosure();
     const retry = event.target.closest("[data-detail-retry]");
     if (!retry) return;
     if (retry.dataset.detailRefresh === "true") { retry.disabled = true; loadOverview(); return; }

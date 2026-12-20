@@ -13,8 +13,9 @@ const secret = process.env.SUPABASE_SECRET_KEY;
 assert(secret, 'Missing production server key');
 assert.equal(config.supabaseUrl, process.env.SUPABASE_URL?.replace(/\/$/, ''));
 const revision = process.env.GITHUB_SHA || 'acceptance';
-for (const file of ['dashboard_config.js', 'dashboard_auth.js', 'dashboard_quarterly.js', 'dashboard_runtime.js', 'dashboard_review.js', 'dashboard_cache.js', 'dashboard_review.css', 'dashboard_annual.js', 'dashboard_annual.css']) {
-  const response = await fetch(`${pageUrl}${file}?verify=${revision}`, {signal:AbortSignal.timeout(30000)});
+for (const file of ['dashboard_example.html', 'dashboard_config.js', 'dashboard_auth.js', 'dashboard_quarterly.js', 'dashboard_runtime.js', 'dashboard_review.js', 'dashboard_cache.js', 'dashboard_review.css', 'dashboard_annual.js', 'dashboard_annual.css']) {
+  const path = file === 'dashboard_example.html' ? 'index.html' : file;
+  const response = await fetch(`${pageUrl}${path}?verify=${revision}`, {signal:AbortSignal.timeout(30000)});
   assert(response.ok, `Deployed asset unavailable: ${file}`);
   const digest = value => createHash('sha256').update(value).digest('hex');
   assert.equal(digest(Buffer.from(await response.arrayBuffer())), digest(readFileSync(`codex/${file}`)), `Deployed asset differs from tested commit: ${file}`);
@@ -121,6 +122,7 @@ try {
   await expect(page.locator('#dashboard-chart-tooltip')).toBeVisible();
   await page.locator('[data-close="detail-modal"]').click();
   const annualAcceptance = [];
+  const stockOverviewAcceptance = [];
   assert(overview.assets.every(asset => !asset.annual), 'Overview carried stock annual detail');
   for (const sample of [
     {name:'长江电力',symbol:'sh600900',layout:'nonfinancial',metric:'free_cashflow',year:2025},
@@ -133,7 +135,34 @@ try {
         && url.searchParams.get('section')==='fundamentals';
     },{timeout:90000});
     await page.locator('#stock-body tr').filter({hasText:sample.name}).click();
+    if (sample.symbol !== 'sh600036') {
+      const stock = overview.assets.find(asset => asset.symbol === sample.symbol);
+      await expect(page.locator('#pane-price.active > .stock-overview')).toBeVisible();
+      for (const key of ['pe','pb']) {
+        const estimate = stock.valuation[key];
+        assert(Number.isFinite(stock[key]) && estimate.trade_date === stock.trade_date);
+        const trigger = page.locator(`[popovertarget="stock-detail-${key}"]`);
+        await expect(trigger).toHaveText(stock[key].toFixed(2));
+        await trigger.hover();
+        const disclosure = page.locator(`#stock-detail-${key}:popover-open`);
+        await expect(disclosure).toContainText('东方财富');
+        await expect(disclosure).toContainText(estimate.trade_date);
+        if (estimate.fetched_at) await expect(disclosure).toContainText('取数时间');
+      }
+      const dividend = page.locator('[popovertarget="stock-detail-dividend"]');
+      const isPartial = stock.last_year_dividend === null;
+      const dividendValue = isPartial ? stock.implemented_dividend_per_share : stock.last_year_dividend;
+      assert(Number.isFinite(dividendValue) && dividendValue > 0);
+      await expect(dividend).toHaveText(`${dividendValue.toFixed(4)} 元/股`);
+      if (isPartial) await expect(dividend.locator('..')).toContainText('已知部分');
+      else await expect(dividend.locator('..')).not.toContainText('已知部分');
+      await dividend.click();
+      await expect(page.locator('#stock-detail-dividend:popover-open dt')).toHaveText(['已实施','已批准未实施']);
+      stockOverviewAcceptance.push({symbol:sample.symbol,valuation_day:stock.trade_date,dividend:dividendValue,partial:isPartial});
+    }
     await page.locator('.modal-tab[data-pane="annual"]').click();
+    await expect(page.locator('.stock-overview')).toBeHidden();
+    await expect(page.locator('.detail-disclosure-panel:popover-open')).toHaveCount(0);
     const detailResponse = await received;
     assert.equal(detailResponse.status(),200);
     const detail = await detailResponse.json();
@@ -241,7 +270,7 @@ try {
     five_year_rows:window.__trendDashboardRuntime.histories.get('sh600938').history.length,
     status:document.querySelector('#dashboard-publication-status').textContent
   }));
-  console.log(JSON.stringify({production_acceptance:'passed',annual_acceptance:annualAcceptance,cache_acceptance:cacheAcceptance,data_first_page_ms:bundleReadMs,data_page_bytes:Buffer.byteLength(JSON.stringify(firstPage)),data_report_rows:firstPage.total,paged_views:pagedViews,...result,review_counts:{pending_facts:overview.review.pending_facts,pending_years:overview.review.pending_years}}));
+  console.log(JSON.stringify({production_acceptance:'passed',annual_acceptance:annualAcceptance,stock_overview_acceptance:stockOverviewAcceptance,cache_acceptance:cacheAcceptance,data_first_page_ms:bundleReadMs,data_page_bytes:Buffer.byteLength(JSON.stringify(firstPage)),data_report_rows:firstPage.total,paged_views:pagedViews,...result,review_counts:{pending_facts:overview.review.pending_facts,pending_years:overview.review.pending_years}}));
 } finally {
   if (browser) await browser.close();
   const response = await fetch(config.supabaseUrl+'/auth/v1/logout?scope=local', {

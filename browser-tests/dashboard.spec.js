@@ -45,9 +45,100 @@ test('dividend summary distinguishes an empty stage from zero and preserves veri
   await expect(page.locator('#stock-body tr')).toHaveCount(1);
   await expect(page.locator('#stock-body tr td').nth(7)).toContainText('—');
   await page.locator('#stock-body tr').click();
-  await expect(page.locator('.dividend-card .dividend-line strong')).toHaveText(['1.0000 元/股','暂无记录']);
-  await expect(page.locator('.dividend-card')).toContainText('已核验部分，全年分红事项待确认');
-  await expect(page.locator('.dividend-card')).not.toContainText('0.0000');
+  const amount = page.locator('[popovertarget="stock-detail-dividend"]');
+  await expect(amount).toHaveText('1.0000 元/股');
+  await expect(amount.locator('..')).toContainText('已知部分');
+  const detail = page.locator('#stock-detail-dividend');
+  await expect(detail).toBeHidden();
+  await amount.hover();
+  await expect(detail).toBeVisible();
+  await expect(detail.locator('dd')).toHaveText(['1.0000 元/股','暂无记录']);
+  await expect(detail).toContainText('全年分红事项待确认');
+  await page.locator('[data-pane="annual"]').click();
+  await expect(detail).toBeHidden();
+  await expect(amount).toBeHidden();
+});
+
+test('stock valuation disclosure handles hover, touch, dates and missing evidence', async ({page}) => {
+  await mockBackend(page,{customAssets:[assets[0],{...assets[1],pe:22.84,pb:null,valuation:{
+    pe:{source:'eastmoney',trade_date:'2026-10-10',fetched_at:'2026-10-10T10:00:00Z'},
+    pb:{source:'eastmoney',trade_date:'2026-10-09',issue:'估值尚未更新至行情日'}
+  }}]});
+  await login(page);
+  await page.locator('.tab[data-view="stock"]').click();
+  await page.locator('#stock-body tr').click();
+  const pe=page.locator('[popovertarget="stock-detail-pe"]');
+  const pb=page.locator('[popovertarget="stock-detail-pb"]');
+  const pePanel=page.locator('#stock-detail-pe');
+  const pbPanel=page.locator('#stock-detail-pb');
+  await expect(pe).toHaveText('22.84');
+  await expect(pb).toHaveText('—');
+  await pe.hover();
+  await expect(pePanel.locator('dd')).toHaveText(['东方财富','2026-10-10','2026-10-10 18:00:00']);
+  await page.locator('#detail-title').hover();
+  await expect(pePanel).toBeHidden();
+  await pb.focus();
+  await page.keyboard.press('Enter');
+  await expect(pbPanel).toBeVisible();
+  await expect(pbPanel).toContainText('估值尚未更新至行情日');
+  await expect(pbPanel.getByText('取数时间', {exact:false})).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(pbPanel).toBeHidden();
+  await expect(page.locator('#detail-modal')).toBeVisible();
+  const cdp=await page.context().newCDPSession(page);
+  await page.setViewportSize({width:390,height:680});
+  await cdp.send('Emulation.setTouchEmulationEnabled',{enabled:true});
+  await pb.scrollIntoViewIfNeeded();
+  const target=await pb.boundingBox();
+  const tap=async()=>{
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:target.x+target.width/2,y:target.y+target.height/2}]});
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  };
+  await tap();
+  await expect(pbPanel).toBeVisible();
+  const bounds=await pbPanel.boundingBox();
+  expect(bounds.x+ bounds.width).toBeLessThan(390);
+  await tap();
+  await expect(pbPanel).toBeHidden();
+});
+
+test('stock dividend disclosure covers both stages, pending plans and confirmed zero', async ({page}) => {
+  await mockBackend(page,{customAssets:[assets[0],
+    {...assets[1],implemented_dividend_status:'已核验',approved_dividend_status:'已核验'},
+    {...assets[1],symbol:'600001',name:'待批准样本',last_year_dividend:null,implemented_dividend_per_share:null,
+      approved_dividend_per_share:null,implemented_dividend_status:'暂无记录',approved_dividend_status:'方案待批准',
+      dividend_yield_issue:'分红方案待批准'},
+    {...assets[1],symbol:'600002',name:'零分红样本',last_year_dividend:0,implemented_dividend_per_share:0,
+      approved_dividend_per_share:0,implemented_dividend_status:'暂无记录',approved_dividend_status:'暂无记录',
+      dividend_detail_issue:'全年已确认无现金分红'},
+    {...assets[1],symbol:'600003',name:'待核对样本',last_year_dividend:null,implemented_dividend_per_share:null,
+      approved_dividend_per_share:null,implemented_dividend_status:'待核对',approved_dividend_status:'待核对',
+      dividend_yield_issue:'待实施方案的每股基准日期待核对'},
+    {...assets[1],symbol:'600004',name:'已批准样本',last_year_dividend:null,implemented_dividend_per_share:0,
+      approved_dividend_per_share:0.2,implemented_dividend_status:'暂无记录',approved_dividend_status:'已核验',
+      dividend_scope_status:'年度待确认',dividend_detail_issue:'全年分红事项待确认'},
+  ]});
+  await login(page);
+  await page.locator('.tab[data-view="stock"]').click();
+  for (const [name,total,stages,issue,partial] of [
+    ['长江电力','1.2000 元/股',['1.0000 元/股','0.2000 元/股']],
+    ['待批准样本','—',['暂无记录','—'],'方案待批准'],
+    ['零分红样本','0.0000 元/股',['暂无记录','暂无记录'],'全年已确认无现金分红'],
+    ['待核对样本','—',['—','—'],'待实施方案的每股基准日期待核对'],
+    ['已批准样本','0.2000 元/股',['暂无记录','0.2000 元/股'],'全年分红事项待确认',true],
+  ]) {
+    await page.locator('#stock-body tr').filter({hasText:name}).click();
+    const button=page.locator('[popovertarget="stock-detail-dividend"]');
+    const panel=page.locator('#stock-detail-dividend');
+    await expect(button).toHaveText(total);
+    await expect(button.locator('..').getByText('已知部分')).toHaveCount(partial ? 1 : 0);
+    await button.click();
+    await expect(panel).toBeVisible();
+    await expect(panel.locator('dd')).toHaveText(stages);
+    if (issue) await expect(panel).toContainText(issue);
+    await page.locator('[data-close="detail-modal"]').click();
+    await expect(panel).toBeHidden();
+  }
 });
 
 function json(route, body, status = 200) {
@@ -208,7 +299,10 @@ test('filters assets and opens index and stock details with chart labels', async
   expect(await page.evaluate(() => dividendAmount(1.23456))).toBe('1.2346');
   await page.locator('#stock-body tr').click();
   await expect(page.locator('#detail-title')).toContainText('长江电力');
-  await expect(page.locator('#detail-modal .dividend-card .dividend-line strong')).toHaveText(['1.0000 元/股','0.2000 元/股']);
+  const dividend=page.locator('[popovertarget="stock-detail-dividend"]');
+  await expect(dividend).toHaveText('1.2000 元/股');
+  await dividend.click();
+  await expect(page.locator('#stock-detail-dividend:popover-open dd')).toHaveText(['1.0000 元/股','0.2000 元/股']);
   await page.locator('.modal-tab[data-pane=annual]').click();
   await expect(page.locator('#pane-annual')).toContainText('年度基本面尚未接入当前发布版本');
   await expect(page.locator('#detail-content')).toBeVisible();
@@ -338,20 +432,25 @@ test('keeps missing production allocation and style score visibly unavailable', 
 });
 
 test('shows published dividend gaps without inventing a zero yield', async ({ page }) => {
+  const issue = '分红来源尚未完成近期核验 <em>待确认</em>';
   await mockBackend(page, { customAssets: [assets[0], {
     ...assets[1], dividend_yield: null, last_year_dividend: null,
     implemented_dividend_per_share: null, approved_dividend_per_share: null,
-    dividend_yield_status: '数据不足', dividend_yield_issue: '分红来源尚未完成近期核验'
+    dividend_yield_status: '数据不足', dividend_yield_issue: issue
   }] });
   await login(page);
   await page.locator('.tab[data-view="stock"]').click();
   const row = page.locator('#stock-body tr');
-  await expect(row.locator('td[title="分红来源尚未完成近期核验"]').first()).toHaveText('—');
+  await expect(row.getByTitle(issue).first()).toHaveText('—');
   await expect(row).not.toContainText('0.00%');
   await row.click();
   await expect(page.locator('#detail-modal .metric-card').filter({ hasText: '股息率' }).locator('b')).toHaveText('—');
-  await expect(page.locator('#detail-modal .dividend-card .dividend-line strong')).toHaveText(['— 元/股','— 元/股']);
-  await expect(page.locator('#detail-modal .dividend-card')).toContainText('分红来源尚未完成近期核验');
+  const dividend=page.locator('[popovertarget="stock-detail-dividend"]');
+  await expect(dividend).toHaveText('—');
+  await dividend.click();
+  await expect(page.locator('#stock-detail-dividend:popover-open dd')).toHaveText(['—','—']);
+  await expect(page.locator('#stock-detail-dividend')).toContainText(issue);
+  await expect(page.locator('#stock-detail-dividend em')).toHaveCount(0);
 });
 
 test('renders published quarterly figures, switches metrics, and shows source labels', async ({ page }) => {
@@ -588,17 +687,27 @@ test('index related fields share one row and chart controls reset after close', 
   await page.screenshot({path:'/tmp/implemented-index-detail.png'});
 });
 
-test('stock detail keeps overview fixed while the chart scrolls and combines legends on wide screens', async ({page}) => {
+test('stock detail keeps tabs under the title while the price overview scrolls with its pane', async ({page}) => {
   await page.setViewportSize({width:1280,height:900});await mockBackend(page);await login(page);
   await page.locator('.tab[data-view="stock"]').click();await page.locator('#stock-body tr').click();
   await expect(page.locator('#history-count')).toContainText('已加载 3 条');
   const legends=await page.locator('.detail-legends').evaluate(el=>[...el.children].map(child=>child.getBoundingClientRect().y));
   expect(Math.abs(legends[0]-legends[1])).toBeLessThan(10);
   await page.screenshot({path:'/tmp/implemented-stock-detail.png'});
-  await page.setViewportSize({width:758,height:695});
+  await page.setViewportSize({width:390,height:680});
   const fixedTop=(await page.locator('.detail-fixed').boundingBox()).y;
+  const titleBottom=await page.locator('#detail-modal .modal-head').evaluate(el=>el.getBoundingClientRect().bottom);
+  expect(fixedTop).toBe(titleBottom);
+  const overviewTop=(await page.locator('.stock-overview').boundingBox()).y;
   await page.locator('.detail-scroll').evaluate(el=>{el.scrollTop=el.scrollHeight;});
   expect((await page.locator('.detail-fixed').boundingBox()).y).toBe(fixedTop);
+  expect((await page.locator('.stock-overview').boundingBox()).y).toBeLessThan(overviewTop);
+  for (const pane of ['annual','quarter','source','price']) {
+    await page.locator(`[data-pane="${pane}"]`).click();
+    await expect(page.locator('#detail-modal .modal-pane:visible')).toHaveCount(1);
+    await expect(page.locator(`#pane-${pane}`)).toBeVisible();
+    if (pane !== 'price') await expect(page.locator('.stock-overview')).toBeHidden();
+  }
   await expect(page.locator('[data-close="detail-modal"]')).toBeVisible();
   expect(await page.locator('.detail-scroll').evaluate(el=>el.clientHeight)).toBeGreaterThan(100);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
@@ -1093,7 +1202,9 @@ test('daily valuations retain simple headers, precise sorting and keyboard sourc
  await expect(page.locator('#dashboard-research-tooltip')).toContainText('东方财富 PB（MRQ）');
  await rows.first().click();
  await expect(page.locator('#detail-content')).toContainText('PE（TTM）');
- await expect(page.locator('#detail-content')).toContainText('估值日期：2026-10-10');
+ await page.locator('[popovertarget="stock-detail-pe"]').focus();
+ await page.keyboard.press('Enter');
+ await expect(page.locator('#stock-detail-pe:popover-open dd')).toHaveText(['东方财富','2026-10-10','2026-10-10 19:00:00']);
 });
 
 
