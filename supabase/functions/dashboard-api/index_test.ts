@@ -211,6 +211,19 @@ Deno.test('missing and expired sessions are rejected before any projected databa
  authFailure=true;const expired=await handler(request('fundamentals'));assertEquals(expired.status,401);await expired.body?.cancel();assertEquals(calls.filter(u=>u.pathname.startsWith('/rest/')).length,0);
 });
 
+Deno.test("annual snapshot is scoped to the stock fundamentals response", async () => {
+  reset();
+  assetType = "股票";
+  assetExtra = {annual:{schema_version:1,years:[2025]}, price_adjustment:"qfq"};
+  const fundamentals = await (await handler(request("fundamentals"))).json();
+  assertEquals(fundamentals.annual, {schema_version:1,years:[2025]});
+  assertEquals(fundamentals.asset.annual, undefined);
+  assert(!calls.some(url => url.pathname.endsWith("asset_daily_signals")));
+  const history = await (await handler(request("history"))).json();
+  assertEquals(history.annual, undefined);
+  assertEquals(history.asset.annual, undefined);
+});
+
 Deno.test("restore process test boundaries", () => {
   globalThis.fetch = originalFetch;
   envNames.forEach((name, i) => originalEnv[i] === undefined ? Deno.env.delete(name) : Deno.env.set(name, originalEnv[i]!));

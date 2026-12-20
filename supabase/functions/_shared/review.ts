@@ -35,7 +35,13 @@ export function applyReviewInvalidations(assets: Array<Record<string, unknown>>,
       }
       return result;
     };
-    const asset: Record<string, unknown> = {...original, quarterly: visit(original.quarterly), review_issue: '原依据已变化，等待更新看板'};
+    const fiscalYears = new Set(changed.filter(x => ['annual','dividend'].includes(String(x.kind))).map(x => String(x.fiscal_year)));
+    const annualKeys = [...fiscalYears].map(year => `annual:${original.security_id}:${year}`).filter(key => !keys.has(key));
+    for (const key of annualKeys) keys.add(key);
+    const asset: Record<string, unknown> = {...original, review_issue: '原依据已变化，等待更新看板'};
+    if (original.annual) asset.annual = visit(original.annual);
+    for (const key of annualKeys) keys.delete(key);
+    asset.quarterly = visit(original.quarterly);
     // Older snapshots have no dependency contract. Do not present them as confirmed.
     if (!(original.quarterly as Record<string, unknown>)?.review_contract) asset.quarterly = null;
     // Derived list conclusions depend on financial/dividend inputs and are not

@@ -22,6 +22,8 @@ PAGE_ASSETS = (
     ("dashboard_config.js", "dashboard_config.js"),
     ("dashboard_auth.js", "dashboard_auth.js"),
     ("dashboard_quarterly.js", "dashboard_quarterly.js"),
+    ("dashboard_annual.js", "dashboard_annual.js"),
+    ("dashboard_annual.css", "dashboard_annual.css"),
     ("dashboard_review.js", "dashboard_review.js"),
     ("dashboard_cache.js", "dashboard_cache.js"),
     ("dashboard_review.css", "dashboard_review.css"),

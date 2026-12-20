@@ -17,6 +17,7 @@ import signal
 import threading
 from typing import Any, Callable
 
+from .annual import ANNUAL_REVIEW_METRICS
 from .assets import security_id
 from .fundamentals import assess_high_dividend_fundamentals
 from .ingestion import SyncResult
@@ -120,6 +121,8 @@ class FundamentalSource:
     finance: Callable[[str], Any]
     dividends: Callable[[str], Any]
     cashflow: Callable[[str], Any] | None = None
+    annual_balance: Callable[[str], Any] | None = None
+    annual_profit: Callable[[str], Any] | None = None
 
     @classmethod
     def public(cls) -> "FundamentalSource":
@@ -140,6 +143,8 @@ class FundamentalSource:
             finance=finance,
             dividends=dividends,
             cashflow=cashflow,
+            annual_balance=ak.stock_balance_sheet_by_yearly_em,
+            annual_profit=ak.stock_profit_sheet_by_yearly_em,
         )
 
 
@@ -202,7 +207,7 @@ class FundamentalSynchronizer:
         )
         return rows[0]["source_document_id"]
 
-    def _write_finance(self, asset: dict, frame: Any, cashflow: Any = None) -> tuple[int, int]:
+    def _write_finance(self, asset: dict, frame: Any, cashflow: Any = None, annual_statements: dict | None = None) -> tuple[int, int]:
         """Persist a compact research window in batches, not one REST call per metric."""
 
         records = frame.to_dict("records")
@@ -275,6 +280,34 @@ class FundamentalSynchronizer:
                     "value": value, "unit": "CNY",
                     "period_type": "annual" if (report_period.month, report_period.day) == (12, 31) else "year_to_date",
                     "announcement_date": notice_date, "document_key": (record_id, content_hash)})
+        statement_fields = {
+            "cashflow": {"CONSTRUCT_LONG_ASSET": "capital_expenditure"},
+            "balance": {"MONETARYFUNDS": "monetary_funds", "TOTAL_ASSETS": "total_assets",
+                        "TOTAL_LIABILITIES": "total_liabilities"},
+            "profit": {"OPERATE_COST": "operating_cost", "OPERATE_INCOME": "statement_revenue"},
+        }
+        for table, frame in (annual_statements or {}).items():
+            if frame is None:
+                continue
+            annual_rows = [row for row in frame.to_dict("records")
+                           if (period := _date(row.get("REPORT_DATE"))) and (period.month, period.day) == (12, 31)]
+            for raw in latest_periods(annual_rows, MAX_ANNUAL_REPORTS):
+                period = _date(raw["REPORT_DATE"])
+                notice = _date(raw.get("NOTICE_DATE"))
+                values = {metric: _number(raw.get(field)) for field, metric in statement_fields[table].items()}
+                if values.get("capital_expenditure") is not None:
+                    values["capital_expenditure"] = abs(values["capital_expenditure"])
+                record_id = f"{_stock_code(asset)}:{period}:annual-{table}:{notice or 'unknown'}"
+                digest = payload_hash({"period": period, "notice": notice, "values": values})
+                documents.append({"security_id": sid, "source": "eastmoney", "source_record_id": record_id,
+                                  "title": f"东方财富合并报表：{asset['name']} {period} {table}",
+                                  "document_type": f"structured_annual_{table}_snapshot", "report_period": period,
+                                  "announcement_date": notice, "content_hash": digest,
+                                  "document_url": FINANCE_URL.format(market=_market_suffix(asset), symbol=_stock_code(asset))})
+                candidates.extend({"report_period": period, "metric_code": metric, "value": value,
+                                   "unit": "CNY", "period_type": "quarter_end" if table == "balance" else "annual",
+                                   "announcement_date": notice, "document_key": (record_id, digest)}
+                                  for metric, value in values.items() if value is not None)
         for document in documents:
             document_key = (document["source_record_id"], document["content_hash"])
             document["normalized_facts"] = [
@@ -293,7 +326,7 @@ class FundamentalSynchronizer:
             from .quarterly import METRICS
             remaining = []
             for item in candidates:
-                if item["metric_code"] not in METRICS:
+                if item["metric_code"] not in METRICS and item["metric_code"] not in ANNUAL_REVIEW_METRICS:
                     remaining.append(item)
                     continue
                 fact = {key: value for key, value in item.items() if key != "document_key"}
@@ -535,6 +568,23 @@ class FundamentalSynchronizer:
         self.store.upsert("fundamental_assessments", payload, "security_id,report_period,calculation_version")
         return not existing
 
+    def _annual_statements(self, asset: dict, cashflow: Any, *, on_error=None) -> dict:
+        if asset.get("industry_template") in {"bank", "insurance", "financial"}:
+            return {}
+        symbol = f"{_market_suffix(asset)}{_stock_code(asset)}"
+        frames = {"cashflow": cashflow}
+        for key, load in (("balance", self.source.annual_balance), ("profit", self.source.annual_profit)):
+            if load is None:
+                continue
+            try:
+                with _source_timeout(SOURCE_TIMEOUT_SECONDS):
+                    frames[key] = load(symbol)
+            except Exception as error:
+                if on_error is None:
+                    raise
+                on_error(key, error)
+        return frames
+
     def sync_category(self, asset: dict, category: str) -> dict:
         """Execute exactly the requested source category, retaining real source facts."""
         code = _stock_code(asset)
@@ -542,7 +592,7 @@ class FundamentalSynchronizer:
             if category == "financial":
                 finance = self.source.finance(f"{code}.{_market_suffix(asset)}")
                 cashflow = self.source.cashflow(f"{_market_suffix(asset)}{code}") if self.source.cashflow else None
-                received, changed = self._write_finance(asset, finance, cashflow)
+                received, changed = self._write_finance(asset, finance, cashflow, self._annual_statements(asset, cashflow))
                 self._write_assessment(asset)
             elif category == "dividend":
                 received, changed = self._write_dividends(asset, self.source.dividends(code))
@@ -584,7 +634,9 @@ class FundamentalSynchronizer:
                     self.store.record_quality_issue(key, "warning", "cashflow_source_unavailable",
                                                     {"asset": asset["symbol"], "error": str(error)[:300]})
             dividends = self.source.dividends(code)
-            fact_received, fact_changed = self._write_finance(asset, finance, cashflow)
+            statements = self._annual_statements(asset, cashflow, on_error=lambda table, error:
+                self.store.record_quality_issue(key, "warning", f"annual_{table}_source_unavailable", {"reason": str(error)[:300]}))
+            fact_received, fact_changed = self._write_finance(asset, finance, cashflow, statements)
             dividend_received, dividend_changed = self._write_dividends(asset, dividends)
             assessment_changed = self._write_assessment(asset)
             source_latest = max((_date(row.get("REPORT_DATE")) for row in finance.to_dict("records") if _date(row.get("REPORT_DATE"))), default=None)

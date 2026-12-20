@@ -314,3 +314,40 @@ test('valuation-only changes fence market generations and leave annual revisions
  assert.equal((await rpc(db,'data_market_records_v2',[])).items[0].current,false);
  await db.exec('set role anon');await assert.rejects(rpc(db,'data_detail_inputs_v2',[sid]),/permission denied/);
 });
+
+test('official annual expenditure confirmation is period aware and records the evidence revision',async t=>{
+ const db=await setup(t),source=await doc(db,'2025-12-31','annual_report');
+ const normalized=[{metric_code:'capital_expenditure',unit:'CNY',period_type:'annual',
+   report_period:'2025-12-31',value:'18488466859.29',revision_basis:'original_report'}];
+ await db.query('update source_documents set normalized_facts=$1 where source_document_id=$2',[JSON.stringify(normalized),source]);
+ const observed=await rpc(db,'review_observe',['financial',sid,{
+   fact:{metric_code:'capital_expenditure',unit:'CNY',period_type:'annual',report_period:'2025-12-31',value:'18488466859.29'},
+   source_document_id:source,observation_hash:'sample-annual-expenditure'
+ },'source']);
+ const request={request_id:'28ac33e9-54e5-42e7-b0b8-75b01c1efbdd',id:observed.id,version:1,mode:'edit',value:'18488466859.29',evidence_id:source};
+ await assert.rejects(rpc(db,'financial_save',[{...request,value:'18488466859.30'},'reviewer']),/financial_evidence_value_mismatch/);
+ const saved=await rpc(db,'financial_save',[request,'reviewer']);
+ const row=(await db.query('select verification_status,review_data from financial_facts where financial_fact_id=$1',[saved.item.id])).rows[0];
+ assert.equal(row.verification_status,'verified');
+ assert.equal(row.review_data.revision_basis,'original_report');
+ assert.equal((await rpc(db,'financial_save',[request,'reviewer'])).replayed,true);
+});
+
+test('a restated annual comparison requires an exact normalized reference and comparability basis',async t=>{
+ const db=await setup(t),source=await doc(db,'2025-12-31','annual_report');
+ const compare={metric_code:'deducted_net_profit',unit:'CNY',period_type:'annual',report_period:'2024-12-31',
+   value:'12345.67',revision_basis:'restated_comparative'};
+ await db.query('update source_documents set normalized_facts=$1 where source_document_id=$2',[JSON.stringify([compare]),source]);
+ const observed=await rpc(db,'review_observe',['financial',sid,{
+   fact:{metric_code:'deducted_net_profit',unit:'CNY',period_type:'annual',report_period:'2024-12-31',value:'12345.67'},
+   source_document_id:source,observation_hash:'sample-restated'
+ },'source']);
+ const request={request_id:'17292aab-096f-47ae-974e-9523cede67fa',id:observed.id,version:1,mode:'edit',value:'12345.67',evidence_id:source};
+ await assert.rejects(rpc(db,'financial_save',[request,'reviewer']),/financial_evidence_value_mismatch/);
+ await db.query('update source_documents set normalized_facts=$1 where source_document_id=$2',
+   [JSON.stringify([{...compare,comparability_key:'same-statements'}]),source]);
+ const saved=await rpc(db,'financial_save',[request,'reviewer']);
+ const stored=(await db.query('select verification_status,review_data from financial_facts where financial_fact_id=$1',[saved.item.id])).rows[0];
+ assert.equal(stored.verification_status,'verified');
+ assert.equal(stored.review_data.comparability_key,'same-statements');
+});

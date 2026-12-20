@@ -116,7 +116,8 @@ async function mockBackend(page, options = {}) {
         pe_history: state.customPeHistory || ['2026-10-08', '2026-10-09', '2026-10-10'].map((trade_date, index) => ({trade_date, pe: 11 + index, pe_percentile: 38 + index})),
         fundamentals_access: true, fundamental_assessment: state.detailAssessment || null,
         financial_facts: [], dividend_events: state.detailDividends || [], industry_metrics: [], sources: [],
-        quarterly: state.detailQuarterly || null
+        quarterly: state.detailQuarterly || null,
+        annual: state.annualBySymbol?.[symbol] || null
       });
     }
     if (url.pathname === '/functions/v1/portfolio-config') {
@@ -135,7 +136,7 @@ async function mockBackend(page, options = {}) {
       return json(route, { allocation_type: payload.allocation_type, data_date: payload.data_date,
         version: state.writes.length, allocation: state.allocation });
     }
-    if (['/', '/dashboard_cache.js', '/dashboard_review.js', '/dashboard_review.css', '/dashboard_auth.js', '/dashboard_quarterly.js', '/dashboard_runtime.js'].includes(url.pathname)) return route.continue();
+    if (['/', '/dashboard_cache.js', '/dashboard_review.js', '/dashboard_review.css', '/dashboard_auth.js', '/dashboard_quarterly.js', '/dashboard_annual.js', '/dashboard_annual.css', '/dashboard_runtime.js'].includes(url.pathname)) return route.continue();
     state.unexpected.push(`${request.method()} ${url.pathname}`);
     return route.abort();
   });
@@ -208,7 +209,8 @@ test('filters assets and opens index and stock details with chart labels', async
   await page.locator('#stock-body tr').click();
   await expect(page.locator('#detail-title')).toContainText('长江电力');
   await expect(page.locator('#detail-modal .dividend-card .dividend-line strong')).toHaveText(['1.0000 元/股','0.2000 元/股']);
-  await expect(page.locator('#detail-content .research-section').filter({ hasText: '分红事件' }).locator('tbody tr').first()).toContainText('0.1235');
+  await page.locator('.modal-tab[data-pane=annual]').click();
+  await expect(page.locator('#pane-annual')).toContainText('年度基本面尚未接入当前发布版本');
   await expect(page.locator('#detail-content')).toBeVisible();
   await page.locator('#detail-content').evaluate(element => { element.scrollTop = element.scrollHeight; });
   await expect(page.locator('#detail-modal')).toBeVisible();
@@ -1100,4 +1102,55 @@ test('legacy daily-index payload exposes unknown coverage without inventing a hi
  const cell=page.locator('#index-body .pe-percentile .pe-help');await expect(cell).toHaveText('40.00%');
  await cell.focus();await expect(page.locator('#dashboard-research-tooltip')).toContainText('PE历史覆盖信息未取得');
  await expect(page.locator('#index-body tr td').nth(7)).toHaveText('可新增');
+});
+
+test('annual detail uses one published value in KPI, chart and frozen table', async ({page}) => {
+  const source = {title:'长江电力2025年报',url:'https://static.cninfo.com.cn/annual.pdf',report_period:'2025-12-31'};
+  const row = {revenue:{value:86241940222.2,sources:[source]},free_cashflow:{value:42074458711.12,sources:[source]},
+    dividend_per_share:{value:0.12345,sources:[source]}, payout_ratio:{value:null,reason:'全年分红方案或查全依据尚未齐备',sources:[]}};
+  const annual = {schema_version:1,layout:'nonfinancial',latest_year:2025,years:[2024,2025],
+    rows:{2024:{},2025:row},statistics:{},comparison:{}};
+  await mockBackend(page,{annualBySymbol:{600900:annual}});
+  await login(page);
+  await page.locator('.tab[data-view=stock]').click();
+  await page.locator('#stock-body tr').click();
+  await page.locator('.modal-tab[data-pane=annual]').click();
+  const pane = page.locator('#pane-annual');
+  await expect(pane.locator('.av-kpis')).toContainText('862.42');
+  await expect(pane.locator('tbody tr').first()).toContainText('862.42');
+  await expect(pane.locator('tbody tr').first()).toContainText('0.1235');
+  await expect(pane.locator('tbody tr').nth(1)).toContainText('2024');
+  const chart = pane.locator('canvas').first();
+  await expect.poll(() => chart.evaluate(canvas => canvas.width)).toBeGreaterThan(300);
+  expect((JSON.parse(await chart.getAttribute('data-av-chart')).list[0].values)[0]).toBeNull();
+  expect((JSON.parse(await chart.getAttribute('data-av-chart')).list[0].values)[1]).toBeCloseTo(862.419402222);
+  await chart.scrollIntoViewIfNeeded();
+  await chart.hover({position:{x:80,y:55}});
+  await expect(pane.locator('.av-tip')).toBeVisible();
+  await pane.locator('.av-kpis [data-av-cell=revenue]').click();
+  await expect(pane.locator('.av-tip a')).toHaveText('长江电力2025年报');
+  const annualTable = pane.getByRole('region', {name:'年度数据汇总'});
+  await expect(annualTable.locator('tbody th').first()).toHaveCSS('position','sticky');
+});
+
+test('bank annual detail switches metrics without altering the card height', async ({page}) => {
+  const row = {core_tier1_capital_ratio:{value:14.16,sources:[]},non_performing_loan_ratio:{value:0.94,sources:[]},
+    provision_coverage:{value:391.79,sources:[]},net_interest_margin:{value:1.87,sources:[]}};
+  const annual = {schema_version:1,layout:'bank',latest_year:2025,years:[2025],
+    rows:{2025:row},statistics:{},comparison:{}};
+  const bank = {...assets[1],name:'招商银行',symbol:'600036'};
+  await mockBackend(page,{customAssets:[assets[0],bank],annualBySymbol:{600036:annual}});
+  await login(page);
+  await page.locator('.tab[data-view=stock]').click();
+  await expect(page.locator('#stock-body tr')).toHaveCount(1);
+  await page.locator('#stock-body tr').click();
+  await page.locator('.modal-tab[data-pane=annual]').click();
+  const pane = page.locator('#pane-annual');
+  await expect(pane.locator('.av-kpis')).toContainText('14.16');
+  await expect(pane.getByRole('heading',{name:'净息差'})).toBeVisible();
+  const card = pane.locator('.av-card').filter({has:page.getByRole('heading',{name:'资本与资产质量'})});
+  const height = (await card.boundingBox()).height;
+  await pane.getByRole('button',{name:'拨备覆盖率',exact:true}).click();
+  await expect(pane.locator('[data-av-panel=provision_coverage] canvas')).toBeVisible();
+  expect((await card.boundingBox()).height).toBeCloseTo(height);
 });

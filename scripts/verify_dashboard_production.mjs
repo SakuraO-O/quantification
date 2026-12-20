@@ -13,7 +13,7 @@ const secret = process.env.SUPABASE_SECRET_KEY;
 assert(secret, 'Missing production server key');
 assert.equal(config.supabaseUrl, process.env.SUPABASE_URL?.replace(/\/$/, ''));
 const revision = process.env.GITHUB_SHA || 'acceptance';
-for (const file of ['dashboard_config.js', 'dashboard_auth.js', 'dashboard_quarterly.js', 'dashboard_runtime.js', 'dashboard_review.js', 'dashboard_cache.js', 'dashboard_review.css']) {
+for (const file of ['dashboard_config.js', 'dashboard_auth.js', 'dashboard_quarterly.js', 'dashboard_runtime.js', 'dashboard_review.js', 'dashboard_cache.js', 'dashboard_review.css', 'dashboard_annual.js', 'dashboard_annual.css']) {
   const response = await fetch(`${pageUrl}${file}?verify=${revision}`, {signal:AbortSignal.timeout(30000)});
   assert(response.ok, `Deployed asset unavailable: ${file}`);
   const digest = value => createHash('sha256').update(value).digest('hex');
@@ -120,6 +120,43 @@ try {
   await page.locator('#price-chart').hover();
   await expect(page.locator('#dashboard-chart-tooltip')).toBeVisible();
   await page.locator('[data-close="detail-modal"]').click();
+  const annualAcceptance = [];
+  assert(overview.assets.every(asset => !asset.annual), 'Overview carried stock annual detail');
+  for (const sample of [
+    {name:'长江电力',symbol:'sh600900',layout:'nonfinancial',metric:'free_cashflow',year:2025},
+    {name:'招商银行',symbol:'sh600036',layout:'bank',metric:'core_tier1_capital_ratio',year:2025},
+    {name:'云铝股份',symbol:'sz000807',layout:'nonfinancial',metric:'payout_ratio',year:2024},
+  ]) {
+    const received = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return response.request().method()==='GET' && url.pathname.endsWith('/asset/'+sample.symbol)
+        && url.searchParams.get('section')==='fundamentals';
+    },{timeout:90000});
+    await page.locator('#stock-body tr').filter({hasText:sample.name}).click();
+    await page.locator('.modal-tab[data-pane="annual"]').click();
+    const detailResponse = await received;
+    assert.equal(detailResponse.status(),200);
+    const detail = await detailResponse.json();
+    assert.equal(detail.version,overview.version,'Annual detail mixed snapshot versions');
+    const annual = detail.annual;
+    assert.equal(annual.layout,sample.layout);
+    const entry=annual.rows[sample.year]?.[sample.metric];
+    assert(Number.isFinite(entry?.value) && entry.sources?.length,'Annual value or evidence missing: '+sample.symbol);
+    const display=entry.value/(sample.metric==='free_cashflow' ? 1e8 : 1);
+    const formatted=display.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2});
+    const annualPane=page.locator('#pane-annual.active');
+    await expect(annualPane.locator(`tbody [data-av-cell="${sample.metric}"][data-av-year="${sample.year}"]`)).toHaveText(formatted);
+    await expect(annualPane.locator('tbody tr')).toHaveCount(annual.years.length);
+    if (sample.year===annual.latest_year && sample.metric!=='payout_ratio') {
+      await expect(annualPane.locator(`.av-kpis [data-av-cell="${sample.metric}"]`)).toHaveText(formatted);
+    }
+    if (sample.layout==='bank') {
+      await annualPane.getByRole('button',{name:'拨备覆盖率',exact:true}).click();
+      await expect(annualPane.locator('[data-av-panel="provision_coverage"] canvas')).toBeVisible();
+    }
+    annualAcceptance.push({symbol:sample.symbol,year:sample.year,metric:sample.metric,value:entry.value});
+    await page.locator('[data-close="detail-modal"]').click();
+  }
   assert(overview.review && Number.isInteger(overview.review.pending_facts), 'Live review summary missing');
   const bundleStarted=Date.now();
   const bundleResponse = page.waitForResponse(r => r.request().method() === 'GET' && new URL(r.url()).pathname.endsWith('/quarterly-review/data/page'),{timeout:30000});
@@ -204,7 +241,7 @@ try {
     five_year_rows:window.__trendDashboardRuntime.histories.get('sh600938').history.length,
     status:document.querySelector('#dashboard-publication-status').textContent
   }));
-  console.log(JSON.stringify({production_acceptance:'passed',cache_acceptance:cacheAcceptance,data_first_page_ms:bundleReadMs,data_page_bytes:Buffer.byteLength(JSON.stringify(firstPage)),data_report_rows:firstPage.total,paged_views:pagedViews,...result,review_counts:{pending_facts:overview.review.pending_facts,pending_years:overview.review.pending_years}}));
+  console.log(JSON.stringify({production_acceptance:'passed',annual_acceptance:annualAcceptance,cache_acceptance:cacheAcceptance,data_first_page_ms:bundleReadMs,data_page_bytes:Buffer.byteLength(JSON.stringify(firstPage)),data_report_rows:firstPage.total,paged_views:pagedViews,...result,review_counts:{pending_facts:overview.review.pending_facts,pending_years:overview.review.pending_years}}));
 } finally {
   if (browser) await browser.close();
   const response = await fetch(config.supabaseUrl+'/auth/v1/logout?scope=local', {

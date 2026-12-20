@@ -760,28 +760,10 @@
 
   const originalAnnualResearch = annualResearch;
   annualResearch = function annualResearchFromApi(asset) {
-    const assessment = asset.assessment || {};
-    const facts = Array.isArray(asset.financialFacts) ? asset.financialFacts : [];
-    const dividends = Array.isArray(asset.dividendEvents) ? asset.dividendEvents : [];
-    const industry = Array.isArray(asset.industryMetrics) ? asset.industryMetrics : [];
-    const sources = Array.isArray(asset.sources) ? asset.sources : [];
-    if (runtimeState.source === "api" && !assessment.report_period) {
-      return '<section class="research-section"><h4>高股息研究摘要</h4><div class="data-missing">数据不足：尚未接入该股票的结构化财报、分红或行业指标。为避免误导，不展示原型或估算数值。</div></section>';
+    if (runtimeState.source === "api") {
+      return window.TrendAnnual.markup(asset.annual, asset.annualBankMetric);
     }
-    if (runtimeState.source === "api" && assessment.report_period) {
-      const profile = profileFor(asset);
-      const factRows = facts.slice(0, 60).map(row => `<tr><td>${escapeHtml(row.report_period)}</td><td>${escapeHtml(row.metric_code)}</td><td class="num">${escapeHtml(row.value)}${row.verification_status==='candidate'?' <small>待核实</small>':''}</td><td>${escapeHtml(row.unit)}</td><td>${escapeHtml(row.period_type)}</td><td>${escapeHtml(row.announcement_date)}</td></tr>`).join("");
-      const dividendRows = dividends.slice(0, 12).map(row => `<tr><td>${escapeHtml(row.report_period || row.fiscal_year)}</td><td>${escapeHtml(row.event_stage)}</td><td class="num">${dividendAmount(row.cash_dividend_per_share)}${row.verification_status==='candidate'?' <small>待核实</small>':''}</td><td>${escapeHtml(row.announcement_date)}</td><td>${escapeHtml(row.announcement_id)}</td></tr>`).join("");
-      const industryRows = industry.slice(0, 24).map(row => `<div class="anchor-item"><small>${escapeHtml(row.metric_code)} · ${escapeHtml(row.period)}</small><b>${escapeHtml(row.value)} ${escapeHtml(row.unit)}</b></div>`).join("");
-      const sourceRows = sources.slice(0, 12).map(row => {
-        const href = safeExternalHref(row.document_url);
-        const title = escapeHtml(row.title || row.source_record_id);
-        return `<li>${href ? `<a href="${href}" target="_blank" rel="noopener noreferrer">${title}</a>` : title} · ${escapeHtml(row.source)} · ${escapeHtml(row.announcement_date)} · hash ${escapeHtml(String(row.content_hash || "").slice(0, 12))}</li>`;
-      }).join("");
-      return `<div class="research-header"><div><h4>高股息研究摘要</h4><p>${escapeHtml(asset.anchor)} · 不将研究摘要直接转化为交易建议</p></div><div class="research-meta"><span>最新报告期 ${escapeHtml(assessment.report_period)}</span><span>计算版本 ${escapeHtml(assessment.calculation_version)}</span><span>数据完整度：结构化事实</span></div></div><div class="pillar-grid">${safeStatusCard("分红保障", profile.pillars[0])}${safeStatusCard("经营质量", profile.pillars[1])}${safeStatusCard("现金与再投资", profile.pillars[2])}${safeStatusCard("资本结构", profile.pillars[3])}</div><div class="research-conclusion"><b>研究摘要 · ${escapeHtml(profile.summary)}</b><ul class="research-evidence">${profile.evidence.map(item => `<li>${escapeHtml(item)}</li>`).join("")}</ul></div><section class="research-section"><h4>年度与 TTM 结构化指标</h4><div class="historical-wrap"><table><thead><tr><th>报告期</th><th>指标</th><th class="num">数值</th><th>单位</th><th>口径</th><th>公告日期</th></tr></thead><tbody>${factRows || '<tr><td colspan="6">数据不足：财务事实适配器尚未产出稳定数据。</td></tr>'}</tbody></table></div></section><section class="research-section"><h4>分红事件</h4><div class="historical-wrap"><table><thead><tr><th>报告期</th><th>阶段</th><th class="num">每股分红</th><th>公告日期</th><th>公告编号</th></tr></thead><tbody>${dividendRows || '<tr><td colspan="5">数据不足</td></tr>'}</tbody></table></div></section><section class="research-section"><h4>行业经营锚点 · ${escapeHtml(asset.anchor)}</h4><div class="industry-anchor">${industryRows || '<div class="data-missing">暂无已确认的行业指标；待适配器接入后展示。</div>'}</div></section><section class="research-section"><h4>来源与追溯</h4><div class="chart-box"><ul class="research-evidence">${sourceRows || "<li>暂无来源元数据。</li>"}</ul><p class="research-source">仅展示来源链接、公告编号、内容哈希、抓取时间及结构化字段；不保存原始公告、财报文件或接口响应全文。</p></div></section>`;
-    }
-    let html = originalAnnualResearch(asset);
-    return html.replace("数据完整度：原型示例", "数据完整度：Mock 示例");
+    return originalAnnualResearch(asset).replace("数据完整度：原型示例", "数据完整度：Mock 示例");
   };
 
   document.addEventListener("click", event => {
@@ -908,6 +890,7 @@
     }
     asset.financialFacts = detail.financial_facts || [];
     asset.quarterly = detail.quarterly || null;
+    asset.annual = detail.annual || null;
     asset.dividendEvents = detail.dividend_events || [];
     asset.industryMetrics = detail.industry_metrics || [];
     asset.sources = detail.sources || [];
@@ -973,6 +956,7 @@
     const body = document.querySelector("#detail-content .detail-scroll") || document.querySelector("#detail-content");
     const scrollTop = body.scrollTop;
     const quarterScroll = document.querySelector(".quarter-table-scroll")?.scrollLeft || 0;
+    const annualScroll = document.querySelector("#pane-annual .av-table")?.scrollLeft || 0;
     const template = document.createElement("div");
     template.innerHTML = stockDetail(asset);
     for (const selector of [".overview-grid", "#pane-annual", "#pane-quarter", "#pane-source"]) {
@@ -991,6 +975,9 @@
     body.scrollTop = scrollTop;
     const table = document.querySelector(".quarter-table-scroll");
     if (table) table.scrollLeft = quarterScroll;
+    const annualTable = document.querySelector("#pane-annual .av-table");
+    if (annualTable) annualTable.scrollLeft = annualScroll;
+    window.TrendAnnual.activate(document.querySelector("#pane-annual"), asset);
   }
   function requestDetailSection(asset, type, section, generation) {
     const requestedMonths = detailRange;
@@ -1041,6 +1028,7 @@
     }
     const asset = (type === "index" ? indices : stocks)[Number(index)];
     if (!asset || runtimeState.source !== "api") return;
+    if (type === "stock") window.TrendAnnual.activate(document.querySelector("#pane-annual"), asset);
     const generation = ++detailGeneration;
     if (type === "stock" && runtimeState.permissions.has("view_fundamentals")) {
       const key = detailRequestKey(asset, 12, "fundamentals");
