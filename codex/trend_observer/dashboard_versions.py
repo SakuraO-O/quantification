@@ -366,6 +366,7 @@ class DashboardPublisher:
                     # per-share basis. Historical annual rows retain source facts.
                     top["dividend"] = dict(top.get("dividend") or {},
                         per_share=record.get("last_year_dividend"),
+                        dividend_yield=record.get("dividend_yield"),
                         implemented_per_share=record.get("implemented_dividend_per_share"),
                         approved_per_share=record.get("approved_dividend_per_share"),
                         implemented_status=record.get("implemented_dividend_status"),

@@ -96,10 +96,11 @@ window.TrendQuarterly = (() => {
     };
     const perShare = value => value == null ? "—" : `${Number(value).toFixed(4)} 元/股`;
     const dividend = top.dividend || {}, payout = top.payout || {};
+    const dividendYield = dividend.dividend_yield == null ? "—" : `${Number(dividend.dividend_yield).toFixed(2)}%`;
     return `<div class="quarter-summary">
       <div class="metric-card"><small>最新报告期</small><b>${escape(top.report_period)}</b><small>公告日期：${escape(top.announcement_date || "待核对")}</small></div>
       ${summary("net_profit","归母净利润")}${summary("deducted_net_profit","扣非归母净利润")}${summary("revenue","营业总收入")}
-      <div class="metric-card"><small>${escape(top.dividend_year || "—")}年每股分红</small><b>已实施：${["暂无记录","方案待批准"].includes(dividend.implemented_status)?escape(dividend.implemented_status):perShare(dividend.implemented_per_share)}</b><small>已批准未实施：${["暂无记录","方案待批准"].includes(dividend.approved_status)?escape(dividend.approved_status):perShare(dividend.approved_per_share)} · ${escape(dividend.detail_issue || dividend.status)}</small></div>
+      <div class="metric-card"><small>${escape(top.dividend_year || "—")}年每股分红</small><b>已实施：${["暂无记录","方案待批准"].includes(dividend.implemented_status)?escape(dividend.implemented_status):perShare(dividend.implemented_per_share)}</b><small>已批准未实施：${["暂无记录","方案待批准"].includes(dividend.approved_status)?escape(dividend.approved_status):perShare(dividend.approved_per_share)} · ${escape(dividend.detail_issue || dividend.status)}</small><small>股息率 ${dividendYield}</small></div>
       <div class="metric-card"><small>年报年度股利支付率 · ${escape(top.payout_year || "—")}报告年度</small><b>${payout.payout_ratio == null ? escape(payout.payout_issue || payout.status || "数据不足") : Number(payout.payout_ratio).toFixed(2) + "%"}</b></div>
     </div><div class="chart-box"><div class="chart-title"><h4>近10年季度经营</h4><small>仅展示已核验财报${quarterly.year_range_issue ? ` · ${escape(quarterly.year_range_issue)}` : ""}</small></div>
       <div class="quarter-control">${keys.map((key,i) => `<button class="chart-chip ${i ? "" : "active"}" data-quarter-metric="${key}" aria-pressed="${!i}">${escape(quarterly.metrics[key]?.label || key)}</button>`).join("")}</div>
