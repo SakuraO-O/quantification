@@ -128,6 +128,7 @@ try {
     {name:'长江电力',symbol:'sh600900',layout:'nonfinancial',metric:'free_cashflow',year:2025},
     {name:'招商银行',symbol:'sh600036',layout:'bank',metric:'core_tier1_capital_ratio',year:2025},
     {name:'云铝股份',symbol:'sz000807',layout:'nonfinancial',metric:'payout_ratio',year:2024},
+    {name:'中远海控',symbol:'sh601919',layout:'nonfinancial',metric:'payout_ratio',year:2020,confirmedZero:true},
   ]) {
     const received = page.waitForResponse(response => {
       const url = new URL(response.url());
@@ -175,6 +176,13 @@ try {
     const formatted=display.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2});
     const annualPane=page.locator('#pane-annual.active');
     await expect(annualPane.locator(`tbody [data-av-cell="${sample.metric}"][data-av-year="${sample.year}"]`)).toHaveText(formatted);
+    if (sample.confirmedZero) {
+      assert.equal(entry.value, 0);
+      const dividend = annual.rows[sample.year].dividend_per_share;
+      assert.equal(dividend.value, 0);
+      assert(dividend.sources.some(source => source.url), 'Confirmed zero dividend is missing evidence');
+      await expect(annualPane.locator(`tbody [data-av-cell="dividend_per_share"][data-av-year="${sample.year}"]`)).toHaveText('0.0000');
+    }
     await expect(annualPane.locator('tbody tr')).toHaveCount(annual.years.length);
     if (sample.year===annual.latest_year && sample.metric!=='payout_ratio') {
       await expect(annualPane.locator(`.av-kpis [data-av-cell="${sample.metric}"]`)).toHaveText(formatted);

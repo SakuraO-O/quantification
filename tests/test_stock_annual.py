@@ -92,6 +92,37 @@ class AnnualStockTest(unittest.TestCase):
         self.assertEqual(row["dividend_per_share"]["value"],0)
         self.assertEqual(row["payout_ratio"]["value"],0)
 
+    def test_confirmed_zero_with_stock_only_distribution(self):
+        facts = [fact(2025, "net_profit", 200)]
+        docs = [document(2025), document(2025, "scope", {
+            "full_year": True, "cash_dividend_conclusion": "zero",
+        })]
+        review = {"fiscal_year": 2025, "status": "complete", "source_document_id": "scope", "zero_confirmed": True}
+        transfer = {
+            "plan_key": "transfer", "is_current": True, "report_period": "2025-12-31",
+            "event_stage": "implemented", "ex_date": "2026-06-01", "announcement_date": "2026-05-28",
+            "cash_dividend_per_share": "0", "cash_dividend_total": "0", "transfer_shares_per_share": "0.3",
+            "verification_status": "verified", "source_document_id": "2025",
+        }
+        row = self.build(facts, docs, [transfer], [review])["rows"]["2025"]
+        for metric in ("dividend_per_share", "payout_ratio"):
+            self.assertEqual(row[metric]["value"], 0)
+            self.assertEqual({source["document_id"] for source in row[metric]["sources"]}, {"2025", "scope"})
+
+        for change in ({"cash_dividend_total": None}, {"verification_status": "candidate"},
+                       {"ex_date": "2026-12-30"}, {"transfer_shares_per_share": 0}):
+            with self.subTest(change=change):
+                row = self.build(facts, docs, [{**transfer, **change}], [review])["rows"]["2025"]
+                self.assertIsNone(row["dividend_per_share"]["value"])
+                self.assertIsNone(row["payout_ratio"]["value"])
+        row = self.build(facts, docs, [transfer])["rows"]["2025"]
+        self.assertIsNone(row["dividend_per_share"]["value"])
+
+        combined = {**transfer, "cash_dividend_per_share": "0.1", "cash_dividend_total": "20"}
+        row = self.build(facts, docs, [combined], [review])["rows"]["2025"]
+        self.assertEqual(row["dividend_per_share"]["value"], 0.1)
+        self.assertIsNone(row["payout_ratio"]["value"])
+
     def test_a_restated_period_requires_an_explicit_comparable_base(self):
         latest = fact(2025,"deducted_net_profit",130,
                       review_data={"revision_basis":"restated_comparative","comparability_key":"same-statements"})
