@@ -65,7 +65,7 @@ class DashboardPublisher:
         )
         events = self.store.select(
             "dividend_events",
-            select="dividend_event_id,version,superseded_by_plan_key,report_period,fiscal_year,announcement_id,plan_key,event_stage,cash_dividend_per_share,cash_dividend_total,approval_basis,approval_date,ex_date,announcement_date,source_document_id,is_current,verification_status,review_data",
+            select="dividend_event_id,version,superseded_by_plan_key,report_period,fiscal_year,announcement_id,plan_key,event_stage,cash_dividend_per_share,cash_dividend_total,bonus_shares_per_share,transfer_shares_per_share,approval_basis,approval_date,ex_date,announcement_date,source_document_id,is_current,verification_status,review_data",
             filters=filters | {"is_current": "eq.true"},
             order="dividend_event_id.asc",
         )

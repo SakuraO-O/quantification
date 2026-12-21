@@ -93,7 +93,6 @@ def _annual_dividend(year, events, review, documents, profit, sid, cutoff):
         stage = event.get("event_stage")
         if stage in {"cancelled", "canceled"}:
             continue
-        active += 1
         doc = documents.get(str((event.get("review_data") or {}).get("evidence_id")), {}) or documents.get(str(event.get("source_document_id")), {})
         announced = day(event.get("announcement_date")) or day(doc.get("announcement_date"))
         approval = day(event.get("approval_date"))
@@ -102,6 +101,7 @@ def _annual_dividend(year, events, review, documents, profit, sid, cutoff):
                     and approval and approval <= cutoff)
         implemented = stage == "implemented" and ex_date and ex_date <= cutoff
         if not announced or announced > cutoff or not (approved or implemented) or not doc:
+            active += 1
             all_approved = False
             continue
         amount = _number(event.get("cash_dividend_per_share"))
@@ -110,13 +110,25 @@ def _annual_dividend(year, events, review, documents, profit, sid, cutoff):
                            event_version=event.get("version"), stage=stage,
                            report_period=str(event["report_period"]), announcement_date=event.get("announcement_date"),
                            approval_basis=event.get("approval_basis"), approval_date=event.get("approval_date"))
-        if amount is not None and amount >= 0 and dividend_field_verified(event, "amount"):
+        amount_verified = dividend_field_verified(event, "amount")
+        total_verified = dividend_field_verified(event, "total")
+        stock_distribution = any(
+            (_number(event.get(field)) or 0) > 0
+            for field in ("bonus_shares_per_share", "transfer_shares_per_share")
+        )
+        if stock_distribution and amount == cash == 0 and amount_verified and total_verified:
+            amount_sources.append({**evidence, "value": "0", "unit": "CNY/share"})
+            total_sources.append({**evidence, "value": "0", "unit": "CNY"})
+            continue
+
+        active += 1
+        if amount is not None and amount >= 0 and amount_verified:
             if amount > 0:
                 per_share.append(amount)
             amount_sources.append({**evidence, "value": str(amount), "unit": "CNY/share"})
         else:
             all_amounts = False
-        if cash is not None and cash >= 0 and dividend_field_verified(event, "total"):
+        if cash is not None and cash >= 0 and total_verified:
             total.append(cash)
             total_sources.append({**evidence, "value": str(cash), "unit": "CNY"})
         else:
