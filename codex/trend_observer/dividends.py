@@ -38,14 +38,29 @@ def annual_dividend_summary(events: list[dict], trade_date: str | date, close, *
     if fiscal_year is None:
         result["dividend_yield_issue"] = "尚无可用完整年报，分红参考年度待核对"
         return result
+    market_date = day.isoformat()
+    current_plan_dates = {
+        event["plan_key"]: str(event.get("announcement_date") or event.get("approval_date")
+                               or event.get("ex_date") or "")[:10]
+        for event in events
+        if event.get("plan_key") and event.get("is_current") is not False
+        and not event.get("superseded_by_plan_key")
+    }
+    # An inactive version only matters when replaying the same plan before
+    # its current version was announced.
+    events = [
+        event for event in events
+        if not event.get("superseded_by_plan_key")
+        and (event.get("is_current") is not False
+             or current_plan_dates.get(event.get("plan_key"), "") > market_date)
+    ]
     reviewed_periods = {str(event.get("report_period")) for event in events
                         if str(event.get("report_period", ""))[:4] == str(fiscal_year)
                         and dividend_field_verified(event, "amount") and event.get("plan_key")
                         and event.get("is_current") is not False}
     ambiguous = any(str(event.get("report_period")) in reviewed_periods
                     and not dividend_field_verified(event, "amount")
-                    and event.get("is_current") is not False
-                    and not event.get("superseded_by_plan_key") for event in events)
+                    and event.get("is_current") is not False for event in events)
     if ambiguous:
         result["dividend_yield_issue"] = "同一报告期候选与已核验方案关联待核对"
         return result
@@ -53,21 +68,17 @@ def annual_dividend_summary(events: list[dict], trade_date: str | date, close, *
     # be used to translate per-share dividends to the quote-date share basis.
     actions = {}
     action_versions = {}
-    live_plans = {e.get("plan_key") for e in events if e.get("is_current") is not False}
     for event in events:
         key = event.get("plan_key") or event.get("announcement_id")
         effective = str(event.get("announcement_date") or event.get("ex_date") or "")[:10]
-        if effective > day.isoformat() or event.get("superseded_by_plan_key"):
-            continue
-        if event.get("is_current") is False and (not event.get("plan_key") or event.get("plan_key") not in live_plans):
+        if effective > market_date:
             continue
         prior = action_versions.get(key)
         if prior is None or int(event.get("version") or 1) > int(prior.get("version") or 1):
             action_versions[key] = event
     for event in action_versions.values():
         ex = str(event.get("ex_date") or "")[:10]
-        if (event.get("event_stage") != "implemented" or not ex or ex > day.isoformat()
-                or event.get("superseded_by_plan_key")):
+        if event.get("event_stage") != "implemented" or not ex or ex > market_date:
             continue
         bonus, transfer = event.get("bonus_shares_per_share"), event.get("transfer_shares_per_share")
         if bonus is None or transfer is None:
@@ -90,7 +101,7 @@ def annual_dividend_summary(events: list[dict], trade_date: str | date, close, *
                 result["dividend_yield_issue"] = "送转股方案重复或标识缺失"
                 return result
             actions[key] = (ex, 1 + ratio)
-    plans = {}
+    eligible = {}
     for event in events:
         period = event.get("report_period")
         if not period or date.fromisoformat(str(period)[:10]).year != fiscal_year:
@@ -106,23 +117,23 @@ def annual_dividend_summary(events: list[dict], trade_date: str | date, close, *
                     and event.get("approval_basis") in ("shareholder_resolution", "shareholder_authorized_board"))
         if not implemented and not approved:
             continue
-        # Candidates replaced by a reviewed plan must never be counted again.
-        if event.get("superseded_by_plan_key") or (not event.get("plan_key") and event.get("is_current") is False):
-            continue
         identity = event.get("plan_key") or event.get("announcement_id")
         if not identity:
             result["dividend_yield_issue"] = "分红方案标识缺失"
             return result
         effective = str(event.get("announcement_date") or approval or ex_date or "")[:10]
-        if effective > day.isoformat():
+        if effective > market_date:
             continue
-        version = int(event.get("version") or 1)
-        prior = plans.get(identity)
-        if prior and prior[0] == version:
+        eligible.setdefault(identity, []).append((int(event.get("version") or 1), event, bool(implemented)))
+    plans = {}
+    for identity, versions in eligible.items():
+        version = max(item[0] for item in versions)
+        effective_versions = [item for item in versions if item[0] == version]
+        if len(effective_versions) != 1:
             result["dividend_yield_issue"] = "分红方案版本重复"
             return result
-        if prior and prior[0] > version:
-            continue
+        _, event, implemented = effective_versions[0]
+        ex_date = event.get("ex_date")
         if not dividend_field_verified(event, "amount"):
             result["dividend_yield_issue"] = "分红方案尚未核验"
             return result
@@ -150,10 +161,10 @@ def annual_dividend_summary(events: list[dict], trade_date: str | date, close, *
         plans[identity] = (version, amount, bool(implemented))
     if not plans:
         relevant = [e for e in events if str(e.get("report_period", ""))[:4] == str(fiscal_year)
-                    and e.get("is_current") is not False and not e.get("superseded_by_plan_key")
+                    and e.get("is_current") is not False
                     and str(e.get("announcement_date") or e.get("approval_date") or e.get("ex_date") or "9999")[:10] <= day.isoformat()]
         undated = any(str(e.get("report_period", ""))[:4] == str(fiscal_year) and e.get("is_current") is not False
-                      and not e.get("superseded_by_plan_key") and not (e.get("announcement_date") or e.get("approval_date") or e.get("ex_date")) for e in events)
+                      and not (e.get("announcement_date") or e.get("approval_date") or e.get("ex_date")) for e in events)
         if not relevant and not undated:
             result.update(implemented_dividend_status="暂无记录", approved_dividend_status="暂无记录")
         elif relevant and all(e.get("event_stage") == "proposal" and dividend_field_verified(e, "amount") for e in relevant):

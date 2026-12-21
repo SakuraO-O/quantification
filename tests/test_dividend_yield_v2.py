@@ -68,6 +68,24 @@ class DividendYieldV2Test(unittest.TestCase):
         self.assertEqual(annual_dividend_summary([base, implementation, correction], "2026-06-11", 10, fiscal_year=2025)["last_year_dividend"], 0.5)
         self.assertEqual(annual_dividend_summary([base, implementation, correction], "2026-07-02", 10, fiscal_year=2025)["last_year_dividend"], 0.6)
 
+    def test_ignores_inactive_candidates_before_verifying_current_plan(self):
+        current, = self.reviewed([{
+            "report_period": "2025-06-30", "plan_key": "interim", "version": 4,
+            "event_stage": "implemented", "announcement_date": "2025-10-10",
+            "ex_date": "2025-10-17", "cash_dividend_per_share": 0.66612,
+            "is_current": True,
+        }])
+        stale = dict(current, version=3, is_current=False, verification_status="candidate")
+        replaced = dict(stale, is_current=True, plan_key="duplicate", superseded_by_plan_key="interim")
+        for events in ([stale, replaced, current], [current, stale, replaced]):
+            result = annual_dividend_summary(events, "2026-12-18", 10, fiscal_year=2025)
+            self.assertEqual(result["implemented_dividend_per_share"], 0.66612)
+            self.assertEqual(result["dividend_yield"], 6.66)
+        blocked = annual_dividend_summary(
+            [stale, dict(current, verification_status="candidate")], "2026-12-18", 10, fiscal_year=2025)
+        self.assertIsNone(blocked["dividend_yield"])
+        self.assertEqual(blocked["dividend_yield_issue"], "分红方案尚未核验")
+
     def test_publisher_replaces_legacy_signal_yield_with_report_year_sum(self):
         class Store:
             def select(self, table, **_kwargs):

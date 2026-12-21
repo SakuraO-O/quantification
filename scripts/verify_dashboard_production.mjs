@@ -87,7 +87,20 @@ try {
   await page.locator('.tab[data-view="stock"]').click();
   await expect(page.locator('#stock-body tr')).toHaveCount(counts.stock);
   await expect(page.locator('#dashboard-publication-status')).toContainText('最近检查');
-  await page.locator('#stock-body tr').filter({hasText:'中国海油'}).click();
+  const cnooc = overview.assets.find(asset => asset.symbol === 'sh600938');
+  assert.equal(cnooc.dividend_fiscal_year, 2025);
+  assert.equal(cnooc.last_year_dividend, 1.14493);
+  assert.equal(cnooc.implemented_dividend_per_share, cnooc.last_year_dividend);
+  assert.equal(cnooc.approved_dividend_per_share, 0);
+  assert(Number.isFinite(cnooc.dividend_yield) && cnooc.dividend_yield > 0);
+  const cnoocDps = cnooc.last_year_dividend.toFixed(4);
+  const cnoocYield = cnooc.dividend_yield.toFixed(2) + '%';
+  const cnoocRow = page.locator('#stock-body tr').filter({hasText:'中国海油'});
+  await expect(cnoocRow.locator('td').nth(6)).toHaveText(cnoocYield);
+  await expect(cnoocRow.locator('td').nth(7)).toContainText(cnoocDps);
+  await cnoocRow.click();
+  await expect(page.locator('#pane-price [popovertarget="stock-detail-dividend"]')).toHaveText(cnoocDps + ' 元/股');
+  await expect(page.locator('#pane-price .metric-card').filter({hasText:'股息率'})).toContainText(cnoocYield);
   await page.locator('.modal-tab[data-pane="quarter"]').click();
   await expect(page.locator('#quarter-content .quarter-bar').first()).toBeVisible({timeout:90000});
   await page.locator('#quarter-content [data-quarter-tip]').first().hover();
@@ -96,6 +109,11 @@ try {
   await expect(page.locator('.quarter-matrix tbody')).not.toContainText('亿元');
   await expect(page.locator('.quarter-matrix thead th').first()).toContainText('亿元');
   const quarterly = await page.evaluate(() => window.__trendDashboardRuntime.fundamentalDetails.values().next().value.quarterly);
+  assert.equal(quarterly.top.dividend.dividend_yield, cnooc.dividend_yield);
+  const cnoocQuarterDividend = page.locator('#pane-quarter .metric-card').filter({hasText:'2025年每股分红'});
+  await expect(cnoocQuarterDividend).toContainText('已实施：' + cnoocDps + ' 元/股');
+  await expect(cnoocQuarterDividend).toContainText('股息率 ' + cnoocYield);
+  const cnoocDividendAcceptance = {symbol:cnooc.symbol,year:cnooc.dividend_fiscal_year,per_share:cnooc.last_year_dividend,dividend_yield:cnooc.dividend_yield};
   await expect(page.locator('.quarter-matrix thead th')).toHaveCount(quarterly.years.length + 1);
   if (quarterly.metrics.net_profit.years.at(-1).quarters[3].status === '未披露') {
     await expect(page.locator('.quarter-matrix tbody tr').filter({hasText:'Q4'}).locator('td').last()).toHaveText('-');
@@ -279,7 +297,7 @@ try {
     five_year_rows:window.__trendDashboardRuntime.histories.get('sh600938').history.length,
     status:document.querySelector('#dashboard-publication-status').textContent
   }));
-  console.log(JSON.stringify({production_acceptance:'passed',annual_acceptance:annualAcceptance,stock_overview_acceptance:stockOverviewAcceptance,cache_acceptance:cacheAcceptance,data_first_page_ms:bundleReadMs,data_page_bytes:Buffer.byteLength(JSON.stringify(firstPage)),data_report_rows:firstPage.total,paged_views:pagedViews,...result,review_counts:{pending_facts:overview.review.pending_facts,pending_years:overview.review.pending_years}}));
+  console.log(JSON.stringify({production_acceptance:'passed',cnooc_dividend_acceptance:cnoocDividendAcceptance,annual_acceptance:annualAcceptance,stock_overview_acceptance:stockOverviewAcceptance,cache_acceptance:cacheAcceptance,data_first_page_ms:bundleReadMs,data_page_bytes:Buffer.byteLength(JSON.stringify(firstPage)),data_report_rows:firstPage.total,paged_views:pagedViews,...result,review_counts:{pending_facts:overview.review.pending_facts,pending_years:overview.review.pending_years}}));
 } finally {
   if (browser) await browser.close();
   const response = await fetch(config.supabaseUrl+'/auth/v1/logout?scope=local', {
