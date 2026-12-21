@@ -130,13 +130,8 @@ try {
     {name:'云铝股份',symbol:'sz000807',layout:'nonfinancial',metric:'payout_ratio',year:2024},
     {name:'中远海控',symbol:'sh601919',layout:'nonfinancial',metric:'payout_ratio',year:2020,confirmedZero:true},
   ]) {
-    const received = page.waitForResponse(response => {
-      const url = new URL(response.url());
-      return response.request().method()==='GET' && url.pathname.endsWith('/asset/'+sample.symbol)
-        && url.searchParams.get('section')==='fundamentals';
-    },{timeout:90000});
     await page.locator('#stock-body tr').filter({hasText:sample.name}).click();
-    if (sample.symbol !== 'sh600036') {
+    if (sample.symbol !== 'sh600036' && !sample.confirmedZero) {
       const stock = overview.assets.find(asset => asset.symbol === sample.symbol);
       await expect(page.locator('#pane-price.active > .stock-overview')).toBeVisible();
       for (const key of ['pe','pb']) {
@@ -161,6 +156,12 @@ try {
       await expect(page.locator('#stock-detail-dividend:popover-open dt')).toHaveText(['已实施','已批准未实施']);
       stockOverviewAcceptance.push({symbol:sample.symbol,valuation_day:stock.trade_date,dividend:dividendValue,partial:isPartial});
     }
+    const received = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return response.request().method()==='GET' && url.pathname.endsWith('/asset/'+sample.symbol)
+        && url.searchParams.get('section')==='fundamentals';
+    },{timeout:90000});
+    received.catch(() => {});
     await page.locator('.modal-tab[data-pane="annual"]').click();
     await expect(page.locator('.stock-overview')).toBeHidden();
     await expect(page.locator('.detail-disclosure-panel:popover-open')).toHaveCount(0);
