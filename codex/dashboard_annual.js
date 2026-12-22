@@ -34,7 +34,8 @@
     if (data?.schema_version !== 1 || !data.years?.length) {
       return `<div class="data-missing">${escape(data?.status || "年度基本面尚未接入当前发布版本")}</div>`;
     }
-    const { years, rows, layout, latest_year: latest, statistics, comparison } = data;
+    const { rows, layout, latest_year: latest, statistics, comparison } = data;
+    const years = [...data.years].sort((a, b) => a - b);
     const bank = layout === "bank", nonfinancial = layout === "nonfinancial";
     const current = rows[latest];
     const cell = (entry, key, year, unit = fields[key][1]) => {

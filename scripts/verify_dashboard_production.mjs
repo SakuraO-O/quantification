@@ -99,6 +99,10 @@ try {
   await expect(cnoocRow.locator('td').nth(6)).toHaveText(cnoocYield);
   await expect(cnoocRow.locator('td').nth(7)).toContainText(cnoocDps);
   await cnoocRow.click();
+  await expect(page.locator('#detail-modal .modal-tab')).toHaveText(['基本面—年度','基本面—季度','价格与趋势','数据说明']);
+  await expect(page.locator('#pane-annual.active')).toBeVisible();
+  await expect(page.locator('#pane-price')).toBeHidden();
+  await page.locator('.modal-tab[data-pane="price"]').click();
   await expect(page.locator('#pane-price [popovertarget="stock-detail-dividend"]')).toHaveText(cnoocDps + ' 元/股');
   await expect(page.locator('#pane-price .metric-card').filter({hasText:'股息率'})).toContainText(cnoocYield);
   await page.locator('.modal-tab[data-pane="quarter"]').click();
@@ -148,9 +152,17 @@ try {
     {name:'云铝股份',symbol:'sz000807',layout:'nonfinancial',metric:'payout_ratio',year:2024},
     {name:'中远海控',symbol:'sh601919',layout:'nonfinancial',metric:'payout_ratio',year:2020,confirmedZero:true},
   ]) {
+    const received = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return response.request().method()==='GET' && url.pathname.endsWith('/asset/'+sample.symbol)
+        && url.searchParams.get('section')==='fundamentals';
+    },{timeout:90000});
+    received.catch(() => {});
     await page.locator('#stock-body tr').filter({hasText:sample.name}).click();
+    await expect(page.locator('#pane-annual.active')).toBeVisible();
     if (sample.symbol !== 'sh600036' && !sample.confirmedZero) {
       const stock = overview.assets.find(asset => asset.symbol === sample.symbol);
+      await page.locator('.modal-tab[data-pane="price"]').click();
       await expect(page.locator('#pane-price.active > .stock-overview')).toBeVisible();
       for (const key of ['pe','pb']) {
         const estimate = stock.valuation[key];
@@ -174,12 +186,6 @@ try {
       await expect(page.locator('#stock-detail-dividend:popover-open dt')).toHaveText(['已实施','已批准未实施']);
       stockOverviewAcceptance.push({symbol:sample.symbol,valuation_day:stock.trade_date,dividend:dividendValue,partial:isPartial});
     }
-    const received = page.waitForResponse(response => {
-      const url = new URL(response.url());
-      return response.request().method()==='GET' && url.pathname.endsWith('/asset/'+sample.symbol)
-        && url.searchParams.get('section')==='fundamentals';
-    },{timeout:90000});
-    received.catch(() => {});
     await page.locator('.modal-tab[data-pane="annual"]').click();
     await expect(page.locator('.stock-overview')).toBeHidden();
     await expect(page.locator('.detail-disclosure-panel:popover-open')).toHaveCount(0);
@@ -202,7 +208,7 @@ try {
       assert(dividend.sources.some(source => source.url), 'Confirmed zero dividend is missing evidence');
       await expect(annualPane.locator(`tbody [data-av-cell="dividend_per_share"][data-av-year="${sample.year}"]`)).toHaveText('0.0000');
     }
-    await expect(annualPane.locator('tbody tr')).toHaveCount(annual.years.length);
+    await expect(annualPane.locator('tbody th[scope="row"]')).toHaveText([...annual.years].sort((a,b)=>b-a).map(String));
     if (sample.year===annual.latest_year && sample.metric!=='payout_ratio') {
       await expect(annualPane.locator(`.av-kpis [data-av-cell="${sample.metric}"]`)).toHaveText(formatted);
     }

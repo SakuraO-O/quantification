@@ -895,8 +895,8 @@
       const href = safeExternalHref(row.document_url), title = escapeHtml(row.title || row.source_record_id);
       return `<li>${href ? `<a href="${href}" target="_blank" rel="noopener noreferrer">${title}</a>` : title} · ${escapeHtml(row.announcement_date)}</li>`;
     }).join("");
-    return `<div class="detail-fixed"><nav class="modal-tabs" aria-label="股票详情页签"><button class="modal-tab active" data-pane="price">价格与趋势</button><button class="modal-tab" data-pane="annual">基本面—年度</button><button class="modal-tab" data-pane="quarter">基本面—季度</button><button class="modal-tab" data-pane="source">数据说明</button></nav></div>
-      <div class="detail-scroll"><div class="modal-pane active" id="pane-price"><div class="overview-grid stock-overview">${overview.join("")}</div>${priceChartMarkup(asset,"stock")}</div><div class="modal-pane" id="pane-annual">${annualResearch(asset)}</div><div class="modal-pane" id="pane-quarter">${window.TrendQuarterly.pane(asset.quarterly)}</div><div class="modal-pane" id="pane-source"><div class="chart-box"><p>行情数据截至：${escapeHtml(asset.lastValidDate || asset.date)}</p><p>最新财报报告期：${escapeHtml(reportLabel(asset.period))}</p><p>分红参考年度：${year}</p><p>价格口径：前复权 · 基准日 ${escapeHtml(asset.priceBasisDate || asset.lastValidDate || asset.date)}</p><ul>${sourceList}</ul></div></div></div>`;
+    return `<div class="detail-fixed"><nav class="modal-tabs" aria-label="股票详情页签"><button class="modal-tab active" data-pane="annual">基本面—年度</button><button class="modal-tab" data-pane="quarter">基本面—季度</button><button class="modal-tab" data-pane="price">价格与趋势</button><button class="modal-tab" data-pane="source">数据说明</button></nav></div>
+      <div class="detail-scroll"><div class="modal-pane active" id="pane-annual">${annualResearch(asset)}</div><div class="modal-pane" id="pane-quarter">${window.TrendQuarterly.pane(asset.quarterly)}</div><div class="modal-pane" id="pane-price"><div class="overview-grid stock-overview">${overview.join("")}</div>${priceChartMarkup(asset,"stock")}</div><div class="modal-pane" id="pane-source"><div class="chart-box"><p>行情数据截至：${escapeHtml(asset.lastValidDate || asset.date)}</p><p>最新财报报告期：${escapeHtml(reportLabel(asset.period))}</p><p>分红参考年度：${year}</p><p>价格口径：前复权 · 基准日 ${escapeHtml(asset.priceBasisDate || asset.lastValidDate || asset.date)}</p><ul>${sourceList}</ul></div></div></div>`;
   };
 
   window.indexDetail = function indexDetailFromApi(asset) {
@@ -1094,7 +1094,7 @@
     document.querySelector("#dashboard-chart-tooltip")?.remove();
     const wasOpen = document.querySelector("#detail-modal").open;
     const pane = wasOpen && type === "stock" && detailType === "stock"
-      ? document.querySelector(".modal-tab.active")?.dataset.pane : "price";
+      ? document.querySelector(".modal-tab.active")?.dataset.pane : null;
     const quarterMetric = wasOpen && type === "stock" && detailType === "stock"
       ? document.querySelector("[data-quarter-metric].active")?.dataset.quarterMetric : null;
     if (quarterMetric && stocks[Number(index)]) stocks[Number(index)].quarterMetric = quarterMetric;
@@ -1103,7 +1103,7 @@
     dialog.classList.toggle("detail-index", type === "index");
     originalOpenDetail(type, index);
     if (type === "stock") bindOverviewDisclosures(dialog);
-    if (pane && pane !== "price") {
+    if (pane) {
       document.querySelectorAll(".modal-tab").forEach(tab => tab.classList.toggle("active", tab.dataset.pane === pane));
       document.querySelectorAll(".modal-pane").forEach(item => item.classList.toggle("active", item.id === `pane-${pane}`));
     }
