@@ -45,6 +45,8 @@ test('dividend summary distinguishes an empty stage from zero and preserves veri
   await expect(page.locator('#stock-body tr')).toHaveCount(1);
   await expect(page.locator('#stock-body tr td').nth(7)).toContainText('—');
   await page.locator('#stock-body tr').click();
+  await page.locator('.modal-tab[data-pane="price"]').click();
+
   const amount = page.locator('[popovertarget="stock-detail-dividend"]');
   await expect(amount).toHaveText('1.0000 元/股');
   await expect(amount.locator('..')).toContainText('已知部分');
@@ -67,6 +69,8 @@ test('stock valuation disclosure handles hover, touch, dates and missing evidenc
   await login(page);
   await page.locator('.tab[data-view="stock"]').click();
   await page.locator('#stock-body tr').click();
+  await page.locator('.modal-tab[data-pane="price"]').click();
+
   const pe=page.locator('[popovertarget="stock-detail-pe"]');
   const pb=page.locator('[popovertarget="stock-detail-pb"]');
   const pePanel=page.locator('#stock-detail-pe');
@@ -128,6 +132,7 @@ test('stock dividend disclosure covers both stages, pending plans and confirmed 
     ['已批准样本','0.2000 元/股',['暂无记录','0.2000 元/股'],'全年分红事项待确认',true],
   ]) {
     await page.locator('#stock-body tr').filter({hasText:name}).click();
+  await page.locator('.modal-tab[data-pane="price"]').click();
     const button=page.locator('[popovertarget="stock-detail-dividend"]');
     const panel=page.locator('#stock-detail-dividend');
     await expect(button).toHaveText(total);
@@ -299,6 +304,7 @@ test('filters assets and opens index and stock details with chart labels', async
   expect(await page.evaluate(() => dividendAmount(1.23456))).toBe('1.2346');
   await page.locator('#stock-body tr').click();
   await expect(page.locator('#detail-title')).toContainText('长江电力');
+  await page.locator('.modal-tab[data-pane="price"]').click();
   const dividend=page.locator('[popovertarget="stock-detail-dividend"]');
   await expect(dividend).toHaveText('1.2000 元/股');
   await dividend.click();
@@ -444,6 +450,8 @@ test('shows published dividend gaps without inventing a zero yield', async ({ pa
   await expect(row.getByTitle(issue).first()).toHaveText('—');
   await expect(row).not.toContainText('0.00%');
   await row.click();
+  await page.locator('.modal-tab[data-pane="price"]').click();
+
   await expect(page.locator('#detail-modal .metric-card').filter({ hasText: '股息率' }).locator('b')).toHaveText('—');
   const dividend=page.locator('[popovertarget="stock-detail-dividend"]');
   await expect(dividend).toHaveText('—');
@@ -637,6 +645,8 @@ test('redraws chart after changing its time range without JavaScript errors', as
   await login(page);
   await page.locator('.tab[data-view="stock"]').click();
   await page.locator('#stock-body tr').click();
+  await page.locator('.modal-tab[data-pane="price"]').click();
+
   await page.waitForFunction(() => window.__trendDashboardRuntime.historyRanges.get('600900') === '1y');
   await page.locator('[data-range="60"]').click();
   await page.waitForFunction(() => window.__trendDashboardRuntime.historyRanges.get('600900') === '5y');
@@ -690,6 +700,8 @@ test('index related fields share one row and chart controls reset after close', 
 test('stock detail keeps tabs under the title while the price overview scrolls with its pane', async ({page}) => {
   await page.setViewportSize({width:1280,height:900});await mockBackend(page);await login(page);
   await page.locator('.tab[data-view="stock"]').click();await page.locator('#stock-body tr').click();
+  await page.locator('.modal-tab[data-pane="price"]').click();
+
   await expect(page.locator('#history-count')).toContainText('已加载 3 条');
   const legends=await page.locator('.detail-legends').evaluate(el=>[...el.children].map(child=>child.getBoundingClientRect().y));
   expect(Math.abs(legends[0]-legends[1])).toBeLessThan(10);
@@ -716,6 +728,8 @@ test('stock detail keeps tabs under the title while the price overview scrolls w
 test('delayed stock keeps independent financial fields and shows a reason beside missing prices', async ({page}) => {
   await mockBackend(page,{customAssets:[assets[0],{...assets[1],data_status:'delayed',data_issue:'应有 2026-10-10，来源最新 2026-10-09',last_valid_trade_date:'2026-10-09', latest_financial_report_period:'2026-09-30'}]});
   await login(page);await page.locator('.tab[data-view="stock"]').click();await page.locator('#stock-body tr').click();
+  await page.locator('.modal-tab[data-pane="price"]').click();
+
   await expect(page.locator('#detail-title')).toContainText('—');
   await expect(page.locator('#detail-subtitle')).toContainText('2026-10-09');
   await expect(page.locator('.detail-warning')).toContainText('应有 2026-10-10');
@@ -742,6 +756,8 @@ test('late failure from the old range does not replace the newly loaded chart', 
     return json(route,{history:[{trade_date:'2026-10-09',close:30},{trade_date:'2026-10-10',close:31}],pe_history:[]});
   }});
   await login(page);await page.locator('.tab[data-view="stock"]').click();await expect(page.locator('#stock-body tr')).toHaveCount(1);await page.locator('#stock-body tr').click();
+  await page.locator('.modal-tab[data-pane="price"]').click();
+
   await expect(page.locator('#history-count')).toContainText('正在加载');await page.locator('[data-range="60"]').click();
   await expect(page.locator('#history-count')).toContainText('已加载 2 条');
   const failed=page.waitForResponse(response=>response.url().includes('range=1y')&&response.status()===500);release();await failed;
@@ -756,6 +772,8 @@ test('stock navigation follows the visible sorted list and preserves chart choic
   const first=await page.locator('#stock-body tr').first().locator('td b').innerText();
   const second=await page.locator('#stock-body tr').nth(1).locator('td b').innerText();
   await page.locator('#stock-body tr').first().click();await expect(page.locator('#detail-title')).toContainText(first);
+  await page.locator('.modal-tab[data-pane="price"]').click();
+
   await page.locator('[data-range="36"]').click();await page.locator('[data-ma="ma60"]').click();await page.locator('[data-trend-band="short"]').click();
   await page.locator('#next-detail').click();await expect(page.locator('#detail-title')).toContainText(second);
   await expect(page.locator('#detail-position')).toHaveText('2 / 3');
@@ -1201,6 +1219,7 @@ test('daily valuations retain simple headers, precise sorting and keyboard sourc
  const hint=rows.first().locator('td:nth-child(6) .pe-help');await hint.focus();
  await expect(page.locator('#dashboard-research-tooltip')).toContainText('东方财富 PB（MRQ）');
  await rows.first().click();
+  await page.locator('.modal-tab[data-pane="price"]').click();
  await expect(page.locator('#detail-content')).toContainText('PE（TTM）');
  await page.locator('[popovertarget="stock-detail-pe"]').focus();
  await page.keyboard.press('Enter');
@@ -1219,14 +1238,17 @@ test('annual detail uses one published value in KPI, chart and frozen table', as
   const source = {title:'长江电力2025年报',url:'https://static.cninfo.com.cn/annual.pdf',report_period:'2025-12-31'};
   const row = {revenue:{value:86241940222.2,sources:[source]},free_cashflow:{value:42074458711.12,sources:[source]},
     dividend_per_share:{value:0.12345,sources:[source]}, payout_ratio:{value:null,reason:'全年分红方案或查全依据尚未齐备',sources:[]}};
-  const annual = {schema_version:1,layout:'nonfinancial',latest_year:2025,years:[2024,2025],
-    rows:{2024:{},2025:row},statistics:{},comparison:{}};
+  const annual = {schema_version:1,layout:'nonfinancial',latest_year:2025,years:[2024,2025,2023],
+    rows:{2023:{},2024:{},2025:row},statistics:{},comparison:{}};
   await mockBackend(page,{annualBySymbol:{600900:annual}});
   await login(page);
   await page.locator('.tab[data-view=stock]').click();
   await page.locator('#stock-body tr').click();
-  await page.locator('.modal-tab[data-pane=annual]').click();
+  await expect(page.locator('#detail-modal .modal-tab')).toHaveText(['基本面—年度','基本面—季度','价格与趋势','数据说明']);
   const pane = page.locator('#pane-annual');
+  await expect(pane).toBeVisible();
+  await expect(page.locator('#pane-price')).toBeHidden();
+  await expect(pane.locator('tbody th[scope="row"]')).toHaveText(['2025','2024','2023']);
   await expect(pane.locator('.av-kpis')).toContainText('862.42');
   await expect(pane.locator('tbody tr').first()).toContainText('862.42');
   await expect(pane.locator('tbody tr').first()).toContainText('0.1235');
@@ -1234,7 +1256,7 @@ test('annual detail uses one published value in KPI, chart and frozen table', as
   const chart = pane.locator('canvas').first();
   await expect.poll(() => chart.evaluate(canvas => canvas.width)).toBeGreaterThan(300);
   expect((JSON.parse(await chart.getAttribute('data-av-chart')).list[0].values)[0]).toBeNull();
-  expect((JSON.parse(await chart.getAttribute('data-av-chart')).list[0].values)[1]).toBeCloseTo(862.419402222);
+  expect((JSON.parse(await chart.getAttribute('data-av-chart')).list[0].values)[2]).toBeCloseTo(862.419402222);
   await chart.scrollIntoViewIfNeeded();
   await chart.hover({position:{x:80,y:55}});
   await expect(pane.locator('.av-tip')).toBeVisible();
