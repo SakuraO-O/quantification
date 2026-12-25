@@ -1248,10 +1248,10 @@ test('annual detail uses one published value in KPI, chart and frozen table', as
   const pane = page.locator('#pane-annual');
   await expect(pane).toBeVisible();
   await expect(page.locator('#pane-price')).toBeHidden();
-  await expect(pane.locator('tbody th[scope="row"]')).toHaveText(['2025','2024','2023']);
+  await expect(pane.locator('tbody th[scope="row"]')).toHaveText(['2023','2024','2025']);
   await expect(pane.locator('.av-kpis')).toContainText('862.42');
-  await expect(pane.locator('tbody tr').first()).toContainText('862.42');
-  await expect(pane.locator('tbody tr').first()).toContainText('0.1235');
+  await expect(pane.locator('tbody tr').last()).toContainText('862.42');
+  await expect(pane.locator('tbody tr').last()).toContainText('0.1235');
   await expect(pane.locator('tbody tr').nth(1)).toContainText('2024');
   const chart = pane.locator('canvas').first();
   await expect.poll(() => chart.evaluate(canvas => canvas.width)).toBeGreaterThan(300);

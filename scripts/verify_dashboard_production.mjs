@@ -208,7 +208,7 @@ try {
       assert(dividend.sources.some(source => source.url), 'Confirmed zero dividend is missing evidence');
       await expect(annualPane.locator(`tbody [data-av-cell="dividend_per_share"][data-av-year="${sample.year}"]`)).toHaveText('0.0000');
     }
-    await expect(annualPane.locator('tbody th[scope="row"]')).toHaveText([...annual.years].sort((a,b)=>b-a).map(String));
+    await expect(annualPane.locator('tbody th[scope="row"]')).toHaveText([...annual.years].sort((a,b)=>a-b).map(String));
     if (sample.year===annual.latest_year && sample.metric!=='payout_ratio') {
       await expect(annualPane.locator(`.av-kpis [data-av-cell="${sample.metric}"]`)).toHaveText(formatted);
     }

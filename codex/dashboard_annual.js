@@ -95,7 +95,7 @@
       <div class="av-table" role="region" aria-labelledby="annual-summary-title" tabindex="0"><table>
       <thead><tr><th class="av-year" scope="col" rowspan="2">年度</th>${groups.map(([label,keys]) => `<th scope="colgroup" class="av-group-start" colspan="${keys.length}">${label}</th>`).join("")}</tr>
       <tr>${columns((key,attrs) => `<th scope="col"${attrs}>${fields[key][0]}<small>／${fields[key][1]}</small></th>`)}</tr></thead>
-      <tbody>${[...years].reverse().map(year => tableRow(year,key => cell(rows[year][key],key,year))).join("")}</tbody>
+      <tbody>${years.map(year => tableRow(year,key => cell(rows[year][key],key,year))).join("")}</tbody>
       <tfoot>${tableRow("区间中位数",key => cell(statistics[key]?.median,key,"median"))}
       ${tableRow(interval ? interval + " 年复合增速" : "区间复合增速",key => cell(statistics[key]?.cagr,key,"cagr","%"))}</tfoot></table></div></section>
       <div class="av-tip" hidden></div>`;
