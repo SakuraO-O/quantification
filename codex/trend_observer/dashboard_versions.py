@@ -118,12 +118,6 @@ class DashboardPublisher:
 
     def _published_dividends(self, asset: dict, record: dict, signal: dict) -> dict:
         year = record.get("dividend_reference_year")
-        result = {"dividend_fiscal_year": year, "last_year_dividend": None,
-                  "dividend_yield": None, "implemented_dividend_per_share": None,
-                  "approved_dividend_per_share": None, "dividend_yield_status": "数据不足",
-                  "dividend_yield_issue": "分红来源尚未完成近期核验"}
-        if not self._dividend_history_current(asset, signal["trade_date"]):
-            return result
         events = self.store.select("dividend_events",
             select="fiscal_year,report_period,plan_key,version,event_stage,cash_dividend_per_share,announcement_id,announcement_date,approval_date,approval_basis,ex_date,bonus_shares_per_share,transfer_shares_per_share,share_basis_date,verification_status,review_data,superseded_by_plan_key,is_current",
             filters={"security_id": f"eq.{asset['security_id']}", "report_period": "not.is.null"})
