@@ -86,7 +86,7 @@ class DividendYieldV2Test(unittest.TestCase):
         self.assertIsNone(blocked["dividend_yield"])
         self.assertEqual(blocked["dividend_yield_issue"], "分红方案尚未核验")
 
-    def test_publisher_replaces_legacy_signal_yield_with_report_year_sum(self):
+    def test_publisher_preserves_reviewed_dividends_when_recent_fetch_fails(self):
         class Store:
             def select(self, table, **_kwargs):
                 if table == "securities":
@@ -119,7 +119,7 @@ class DividendYieldV2Test(unittest.TestCase):
 
             def previous_trading_date(self, _market, _today): return date(2026, 10, 12)
             def get_watermark(self, _key):
-                return {"status": "normal", "last_success_at": "2026-10-12T19:00:00+08:00"}
+                return {"status": "failed", "last_success_at": None, "error": "来源未提供现金金额"}
             def history(self, _sid): return []
             def rpc(self, _function): return None
             def publish_dashboard_version(self, payload, **kwargs):

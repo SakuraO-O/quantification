@@ -144,13 +144,32 @@ try {
   await expect(page.locator('#dashboard-chart-tooltip')).toBeVisible();
   await page.locator('[data-close="detail-modal"]').click();
   const annualAcceptance = [];
+  const cosco = overview.assets.find(asset => asset.symbol === 'sh601919');
+  assert.equal(cosco.last_year_dividend, 1);
+  assert(Number.isFinite(cosco.dividend_yield) && cosco.dividend_yield > 0);
+  const coscoYield = cosco.dividend_yield.toFixed(2) + '%';
+  const coscoRow = page.locator('#stock-body tr').filter({hasText:'中远海控'});
+  await expect(coscoRow.locator('td').nth(6)).toHaveText(coscoYield);
+  await expect(coscoRow.locator('td').nth(7)).toContainText('1.0000');
+  await coscoRow.click();
+  await expect(page.locator('#pane-annual.active tbody [data-av-cell="dividend_per_share"][data-av-year="2025"]')).toHaveText('1.0000');
+  await expect(page.locator('#pane-annual tbody [data-av-cell="dividend_per_share"][data-av-year="2020"]')).toHaveText('0.0000');
+  await expect(page.locator('#pane-annual tbody [data-av-cell="payout_ratio"][data-av-year="2020"]')).toHaveText('0.00');
+  await page.locator('.modal-tab[data-pane="price"]').click();
+  await expect(page.locator('#pane-price [popovertarget="stock-detail-dividend"]')).toHaveText('1.0000 元/股');
+  await expect(page.locator('#pane-price .metric-card').filter({hasText:'股息率'})).toContainText(coscoYield);
+  await page.locator('.modal-tab[data-pane="quarter"]').click();
+  const coscoQuarter = page.locator('#pane-quarter .metric-card').filter({hasText:'2025年每股分红'});
+  await expect(coscoQuarter).toContainText('已实施：1.0000 元/股');
+  await expect(coscoQuarter).toContainText('股息率 ' + coscoYield);
+  await page.locator('[data-close="detail-modal"]').click();
+  const coscoDividendAcceptance = {symbol:cosco.symbol,per_share:cosco.last_year_dividend,dividend_yield:cosco.dividend_yield};
   const stockOverviewAcceptance = [];
   assert(overview.assets.every(asset => !asset.annual), 'Overview carried stock annual detail');
   for (const sample of [
     {name:'长江电力',symbol:'sh600900',layout:'nonfinancial',metric:'free_cashflow',year:2025},
     {name:'招商银行',symbol:'sh600036',layout:'bank',metric:'core_tier1_capital_ratio',year:2025},
     {name:'云铝股份',symbol:'sz000807',layout:'nonfinancial',metric:'payout_ratio',year:2024},
-    {name:'中远海控',symbol:'sh601919',layout:'nonfinancial',metric:'payout_ratio',year:2020,confirmedZero:true},
   ]) {
     const received = page.waitForResponse(response => {
       const url = new URL(response.url());
@@ -303,7 +322,7 @@ try {
     five_year_rows:window.__trendDashboardRuntime.histories.get('sh600938').history.length,
     status:document.querySelector('#dashboard-publication-status').textContent
   }));
-  console.log(JSON.stringify({production_acceptance:'passed',cnooc_dividend_acceptance:cnoocDividendAcceptance,annual_acceptance:annualAcceptance,stock_overview_acceptance:stockOverviewAcceptance,cache_acceptance:cacheAcceptance,data_first_page_ms:bundleReadMs,data_page_bytes:Buffer.byteLength(JSON.stringify(firstPage)),data_report_rows:firstPage.total,paged_views:pagedViews,...result,review_counts:{pending_facts:overview.review.pending_facts,pending_years:overview.review.pending_years}}));
+  console.log(JSON.stringify({production_acceptance:'passed',cosco_dividend_acceptance:coscoDividendAcceptance,cnooc_dividend_acceptance:cnoocDividendAcceptance,annual_acceptance:annualAcceptance,stock_overview_acceptance:stockOverviewAcceptance,cache_acceptance:cacheAcceptance,data_first_page_ms:bundleReadMs,data_page_bytes:Buffer.byteLength(JSON.stringify(firstPage)),data_report_rows:firstPage.total,paged_views:pagedViews,...result,review_counts:{pending_facts:overview.review.pending_facts,pending_years:overview.review.pending_years}}));
 } finally {
   if (browser) await browser.close();
   const response = await fetch(config.supabaseUrl+'/auth/v1/logout?scope=local', {
