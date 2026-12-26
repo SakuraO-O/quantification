@@ -51,16 +51,16 @@
 
     .stock-observation-table{width:100%;min-width:1654px;table-layout:fixed}.stock-observation-table th,.stock-observation-table td{padding:9px 8px}.stock-observation-table .badge{padding:3px 6px}
     .detail-muted{display:block;margin-top:4px;color:var(--muted);font-size:11px}.detail-issue{display:block;color:var(--amber);font-size:11px;font-weight:400;white-space:normal;margin-top:5px;line-height:1.5}
-    .detail-stock[open]{display:flex;flex-direction:column}.detail-stock .modal-head{flex:none}.detail-stock .modal-body{padding:0;display:flex;flex-direction:column;flex:1;min-height:0;max-height:none;overflow:hidden}
-    .detail-fixed{padding:0 18px;flex:none}.detail-stock .overview-grid{grid-template-columns:repeat(4,minmax(0,1fr))}.detail-scroll{min-height:0;overflow:auto;overscroll-behavior:contain;padding:0 18px 18px;flex:1}
-    .detail-fixed .modal-tabs{margin:8px 0 0;padding-bottom:8px;border-bottom:1px solid var(--line)}.detail-stock .metric-card{padding:10px;min-width:0}
+
+    .detail-fixed{padding:0 18px;flex:none}.detail-scroll{min-height:0;overflow:auto;overscroll-behavior:contain;padding:0 18px 18px;flex:1}
+    .detail-fixed .modal-tabs{margin:8px 0 0;padding-bottom:8px;border-bottom:1px solid var(--line)}
     .stock-overview .detail-value-row{flex-wrap:wrap;gap:4px 8px}
     .detail-disclosure{border:0;padding:0;background:none;color:inherit;font:inherit;cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px}
     .detail-disclosure-panel{inset:auto;margin:0;box-sizing:border-box;width:max-content;max-width:min(360px,calc(100vw - 16px));max-height:calc(100vh - 16px);overflow:auto;padding:10px 12px;border:1px solid var(--line);border-radius:8px;color:var(--ink);background:#fff;box-shadow:0 6px 24px rgba(18,29,45,.18);font-size:12px;overflow-wrap:anywhere}
     .detail-disclosure-panel dl{margin:0;display:grid;gap:6px}.detail-disclosure-panel dl div{display:flex;justify-content:space-between;gap:12px}.detail-disclosure-panel dt{color:var(--muted)}.detail-disclosure-panel dd{margin:0;text-align:right}
     .detail-index .overview-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.detail-value-row{display:flex;align-items:center;gap:12px;margin-top:4px;white-space:nowrap}.detail-value-row b{margin:0}.detail-meta{font-size:12px;color:var(--muted)}.detail-meta strong{font-weight:500;color:var(--ink)}
     .chart-control-right{display:flex;flex-wrap:wrap;gap:14px}.chart-controls{flex-wrap:wrap}.detail-legends{display:flex;align-items:center;flex-wrap:wrap;gap:0 20px}.detail-legends .chart-legend{margin:6px 0 4px;max-width:100%}.detail-warning{padding:8px 10px;background:var(--amber-soft);color:var(--amber);font-size:12px;line-height:1.6}
-    @media(max-width:980px){.detail-stock .overview-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+    @media(max-width:980px){}
     @media(max-width:760px){.detail-index .overview-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.detail-fixed{padding:0 12px}.detail-scroll{padding:0 12px 12px}}
     @media(max-width:600px){#detail-modal .modal-head{flex-wrap:wrap;gap:10px}#detail-modal .modal-title{flex:1 1 100%;min-width:0}#detail-modal .modal-title h3{flex-wrap:wrap}#detail-modal .modal-actions{margin-left:auto}#detail-modal .modal-position{white-space:nowrap}.detail-fixed .modal-tab{padding:7px 8px;font-size:12px}.detail-index .metric-card:has(.detail-meta){grid-column:1/-1}}
       .percentile-head{text-align:center!important}.pe-percentile{display:flex;align-items:center;justify-content:flex-end;gap:12px;min-width:132px}.pe-track{display:block;width:64px;height:7px;border-radius:4px;background:#edf1f4;overflow:hidden}.pe-track i{display:block;height:100%;border-radius:4px}.history-short{border-bottom:1px dashed currentColor;padding-bottom:2px}.pe-help{cursor:help}
@@ -155,7 +155,7 @@
     </section>
 
     <section class="section">
-      <div class="section-head"><div><h2>资产观察</h2></div></div>
+      <div class="section-head"><div><h2>指数观察</h2></div></div>
       <div class="panel watch-panel">
         <div class="tabs"><button class="tab active" data-view="index">指数观察列表</button><button class="tab" data-view="stock">股票观察列表</button></div>
         <div class="watch-view active" id="index-view">
@@ -246,12 +246,12 @@
     function reportPeriodLabel(value){const text=String(value||''),m=text.match(/^(\d{4})-(03-31|06-30|09-30|12-31)$/);return m?(m[2]==='12-31'?m[1]+'年报':m[1]+'Q'+({'03-31':1,'06-30':2,'09-30':3})[m[2]]):text||'—'}
     function renderStock(){
       const q=document.querySelector('#stock-search').value.trim().toLowerCase(),adv=selectedFilters('#stock-advice'),an=document.querySelector('#stock-anomaly').checked;
-      const rows=stocks.map((a,i)=>({...a,_i:i})).filter(a=>(!q||`${a.name}${a.code}`.toLowerCase().includes(q))&&(!adv.length||adv.includes(a.advice))&&(!an||a.advice==='暂停关注'));
+      const rows=stocks.map((a,i)=>({...a,_i:i})).filter(a=>(!q||`${a.name}${a.code}`.toLowerCase().includes(q))&&(!adv.length||adv.includes(a.advice))&&(!an||a.advice==='暂停关注')&&(!document.querySelector('#stock-industry')?.value||a.industry===document.querySelector('#stock-industry').value));
       if(stockSort.key)rows.sort((a,b)=>{const av=a[stockSort.key],bv=b[stockSort.key];return av==null&&bv==null?0:av==null?1:bv==null?-1:(av-bv)*(stockSort.dir==='asc'?1:-1)});
       document.querySelectorAll('[data-stock-sort]').forEach(btn=>{const active=btn.dataset.stockSort===stockSort.key;btn.classList.toggle('active',active);const label=btn.textContent.replace(/[ ↕↑↓]+$/,'');btn.textContent=`${label} ${active?(stockSort.dir==='asc'?'↑':'↓'):'↕'}`});
       document.querySelector('#stock-body').innerHTML=rows.length?rows.map(a=>`<tr class="clickable-row" tabindex="0" data-type="stock" data-index="${a._i}"><td class="asset-cell"><b>${escapeHtml(a.name)}</b><small>${escapeHtml(a.code)}</small></td><td>${escapeHtml(a.date)}${a.dataStatus==='delayed'?'<small class="detail-issue">数据延迟</small>':''}</td><td class="num">${num(a.close)}</td><td class="num">${returnCell(a.day)}</td><td class="num">${stockValuationCell(a,"pe")}</td><td class="num">${stockValuationCell(a,"pb")}</td><td class="num" title="${escapeHtml(a.dividendYieldIssue||'')}">${a.yield==null?'—':Number(a.yield).toFixed(2)+'%'}</td><td class="num" title="${escapeHtml(a.dividendYieldIssue||a.dividendReferenceIssue||'')}">${dividendAmount(a.div)}<small class="detail-muted">${escapeHtml(a.dividendFiscalYear||'—')}年度</small></td><td>${a.advice?badge(a.advice):'—'}</td>${[a.status,a.short,a.mid,a.long].map(value=>`<td>${!value||['数据不足','数据预热'].includes(value)?'—':badge(value)}</td>`).join('')}${[a.ytd,a.w,a.m,a.y,a.y3].map(v=>`<td class="num">${returnCell(v)}</td>`).join('')}<td title="${escapeHtml(a.reportIssue||'')}">${escapeHtml(reportPeriodLabel(a.period))}${a.reportIssue?'<small class="detail-issue">来源待更新</small>':''}</td></tr>`).join(''):'<tr><td colspan="19" style="padding:28px;text-align:center">暂无符合条件的股票，可调整筛选条件。</td></tr>';
     }
-    function visibleDetailIndices(type){return [...document.querySelectorAll(`#${type}-body tr[data-type="${type}"]`)].map(row=>Number(row.dataset.index))}
+    function visibleDetailIndices(type){if(type==='stock'&&window.StockResearch?.active())return window.StockResearch.indices();return [...document.querySelectorAll(`#${type}-body tr[data-type="${type}"]`)].map(row=>Number(row.dataset.index))}
     function navigateDetail(delta){const list=visibleDetailIndices(detailType),next=list[list.indexOf(detailIndex)+delta];if(next!=null)openDetail(detailType,next)}
     const researchProfiles={
       utility:{pillars:['稳健','稳定','关注','关注'],summary:'经营现金流总体稳定，分红覆盖需要与项目投产和资本开支节奏一起复核。',evidence:['近年现金分红保持连续，经营现金流具备一定覆盖基础。','经营锚点为发电量、利用小时、上网电价或通行费收入。','资本开支上行时，应持续检查自由现金流与债务压力。'],anchors:{'长江电力':[['发电量','稳定增长'],['利用小时','季节波动'],['上网电价','待跟踪'],['在建项目','持续投入']], '国电电力':[['发电量','结构改善'],['利用小时','待跟踪'],['煤价','影响成本'],['新增装机','持续投入']], '粤高速A':[['通行费收入','稳定'],['车流量','待跟踪'],['收费里程','相对稳定'],['改扩建投资','待跟踪']]},caption:'稳定经营现金流能否覆盖分红与扩张，是公用事业 / 特许经营的核心问题。'},
@@ -295,7 +295,7 @@
       document.querySelector('#prev-detail').disabled = position <= 0;
       document.querySelector('#next-detail').disabled = position >= visible.length - 1;
       document.querySelector('#detail-content').innerHTML = type === 'index' ? indexDetail(asset) : stockDetail(asset);
-      if (!modal.open) modal.showModal();
+      if (!modal.open) { if(type === 'stock') modal.show(); else modal.showModal(); }
       requestAnimationFrame(() => {
         if (type === 'stock' && document.querySelector('#pane-annual.active')) drawQualityCharts();
         else drawPriceChart(asset, type);
@@ -325,5 +325,7 @@
   <script src="./dashboard_cache.js"></script>
   <script src="./dashboard_review.js"></script>
   <script src="./dashboard_runtime.js"></script>
+  <link rel="stylesheet" href="./dashboard_research.css">
+  <script src="./dashboard_research.js"></script>
 </body>
 </html>

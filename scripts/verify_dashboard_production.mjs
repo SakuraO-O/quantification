@@ -13,7 +13,7 @@ const secret = process.env.SUPABASE_SECRET_KEY;
 assert(secret, 'Missing production server key');
 assert.equal(config.supabaseUrl, process.env.SUPABASE_URL?.replace(/\/$/, ''));
 const revision = process.env.GITHUB_SHA || 'acceptance';
-for (const file of ['dashboard_example.html', 'dashboard_config.js', 'dashboard_auth.js', 'dashboard_quarterly.js', 'dashboard_runtime.js', 'dashboard_review.js', 'dashboard_cache.js', 'dashboard_review.css', 'dashboard_annual.js', 'dashboard_annual.css']) {
+for (const file of ['dashboard_example.html', 'dashboard_config.js', 'dashboard_auth.js', 'dashboard_quarterly.js', 'dashboard_runtime.js', 'dashboard_review.js', 'dashboard_cache.js', 'dashboard_review.css', 'dashboard_annual.js', 'dashboard_annual.css', 'dashboard_research.js', 'dashboard_research.css']) {
   const path = file === 'dashboard_example.html' ? 'index.html' : file;
   const response = await fetch(`${pageUrl}${path}?verify=${revision}`, {signal:AbortSignal.timeout(30000)});
   assert(response.ok, `Deployed asset unavailable: ${file}`);
@@ -84,7 +84,7 @@ try {
   };
   await expect(page.locator('#dashboard-publication-status')).toBeVisible({timeout:90000});
   await expect(page.locator('#index-body tr')).toHaveCount(counts.index);
-  await page.locator('.tab[data-view="stock"]').click();
+  await page.locator('[data-research-nav]').click();
   await expect(page.locator('#stock-body tr')).toHaveCount(counts.stock);
   await expect(page.locator('#dashboard-publication-status')).toContainText('最近检查');
   const cnooc = overview.assets.find(asset => asset.symbol === 'sh600938');
@@ -103,20 +103,23 @@ try {
   await expect(page.locator('#pane-annual.active')).toBeVisible();
   await expect(page.locator('#pane-price')).toBeHidden();
   await page.locator('.modal-tab[data-pane="price"]').click();
-  await expect(page.locator('#pane-price [popovertarget="stock-detail-dividend"]')).toHaveText(cnoocDps + ' 元/股');
-  await expect(page.locator('#pane-price .metric-card').filter({hasText:'股息率'})).toContainText(cnoocYield);
+  await expect(page.locator('.stock-common [popovertarget="stock-detail-dividend"]')).toHaveText(cnoocDps + ' 元/股');
+  await expect(page.locator('.stock-common .metric-card').filter({hasText:'股息率'})).toContainText(cnoocYield);
   await page.locator('.modal-tab[data-pane="quarter"]').click();
   await expect(page.locator('#quarter-content .quarter-bar').first()).toBeVisible({timeout:90000});
   await page.locator('#quarter-content [data-quarter-tip]').first().hover();
-  await expect(page.locator('#detail-modal #quarter-tooltip')).toBeVisible();
+  await expect(page.locator('#quarter-tooltip')).toBeVisible();
   await expect(page.locator('.quarter-annual-total td').first()).toHaveCSS('font-weight','700');
   await expect(page.locator('.quarter-matrix tbody')).not.toContainText('亿元');
   await expect(page.locator('.quarter-matrix thead th').first()).toContainText('亿元');
   const quarterly = await page.evaluate(() => window.__trendDashboardRuntime.fundamentalDetails.values().next().value.quarterly);
   assert.equal(quarterly.top.dividend.dividend_yield, cnooc.dividend_yield);
   const cnoocQuarterDividend = page.locator('#pane-quarter .metric-card').filter({hasText:'2025年每股分红'});
-  await expect(cnoocQuarterDividend).toContainText('已实施：' + cnoocDps + ' 元/股');
+  await expect(cnoocQuarterDividend).toContainText('已实施');
+  await expect(cnoocQuarterDividend.locator('strong')).toHaveText(cnoocDps);
   await expect(cnoocQuarterDividend).toContainText('股息率 ' + cnoocYield);
+  assert.equal(await page.locator('#detail-modal').evaluate(el=>el.tagName),'SECTION');
+  await expect(page).toHaveURL(/#research\/stock\/sh600938\/quarter$/);
   const cnoocDividendAcceptance = {symbol:cnooc.symbol,year:cnooc.dividend_fiscal_year,per_share:cnooc.last_year_dividend,dividend_yield:cnooc.dividend_yield};
   await expect(page.locator('.quarter-matrix thead th')).toHaveCount(quarterly.years.length + 1);
   if (quarterly.metrics.net_profit.years.at(-1).quarters[3].status === '未披露') {
@@ -142,7 +145,7 @@ try {
   await page.waitForFunction(() => window.__trendDashboardRuntime.historyRanges.get('sh600938') === '5y', null, {timeout:90000});
   await page.locator('#price-chart').hover();
   await expect(page.locator('#dashboard-chart-tooltip')).toBeVisible();
-  await page.locator('[data-close="detail-modal"]').click();
+  await page.locator('#stock-back:visible, #detail-modal [data-close="detail-modal"]:visible').click();
   const annualAcceptance = [];
   const cosco = overview.assets.find(asset => asset.symbol === 'sh601919');
   assert.equal(cosco.last_year_dividend, 1);
@@ -156,13 +159,14 @@ try {
   await expect(page.locator('#pane-annual tbody [data-av-cell="dividend_per_share"][data-av-year="2020"]')).toHaveText('0.0000');
   await expect(page.locator('#pane-annual tbody [data-av-cell="payout_ratio"][data-av-year="2020"]')).toHaveText('0.00');
   await page.locator('.modal-tab[data-pane="price"]').click();
-  await expect(page.locator('#pane-price [popovertarget="stock-detail-dividend"]')).toHaveText('1.0000 元/股');
-  await expect(page.locator('#pane-price .metric-card').filter({hasText:'股息率'})).toContainText(coscoYield);
+  await expect(page.locator('.stock-common [popovertarget="stock-detail-dividend"]')).toHaveText('1.0000 元/股');
+  await expect(page.locator('.stock-common .metric-card').filter({hasText:'股息率'})).toContainText(coscoYield);
   await page.locator('.modal-tab[data-pane="quarter"]').click();
   const coscoQuarter = page.locator('#pane-quarter .metric-card').filter({hasText:'2025年每股分红'});
-  await expect(coscoQuarter).toContainText('已实施：1.0000 元/股');
+  await expect(coscoQuarter).toContainText('已实施');
+  await expect(coscoQuarter.locator('strong')).toHaveText('1.0000');
   await expect(coscoQuarter).toContainText('股息率 ' + coscoYield);
-  await page.locator('[data-close="detail-modal"]').click();
+  await page.locator('#stock-back:visible, #detail-modal [data-close="detail-modal"]:visible').click();
   const coscoDividendAcceptance = {symbol:cosco.symbol,per_share:cosco.last_year_dividend,dividend_yield:cosco.dividend_yield};
   const stockOverviewAcceptance = [];
   assert(overview.assets.every(asset => !asset.annual), 'Overview carried stock annual detail');
@@ -236,7 +240,7 @@ try {
       await expect(annualPane.locator('[data-av-panel="provision_coverage"] canvas')).toBeVisible();
     }
     annualAcceptance.push({symbol:sample.symbol,year:sample.year,metric:sample.metric,value:entry.value});
-    await page.locator('[data-close="detail-modal"]').click();
+    await page.locator('#stock-back:visible, #detail-modal [data-close="detail-modal"]:visible').click();
   }
   assert(overview.review && Number.isInteger(overview.review.pending_facts), 'Live review summary missing');
   const bundleStarted=Date.now();
