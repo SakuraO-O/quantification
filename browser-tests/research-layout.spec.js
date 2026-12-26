@@ -147,7 +147,7 @@ const annual={schema_version:1,layout:'nonfinancial',latest_year:2025,years,rows
 const quarter={status:'已计算',years:[2025,2026],metrics:Object.fromEntries(['net_profit','deducted_net_profit','revenue','operating_cashflow','roe','asset_liability_ratio'].map((key,i)=>[key,{label:['归母净利润','扣非归母净利润','营业总收入','经营现金流净额','加权平均ROE','资产负债率'][i],years:[2025,2026].map(y=>({quarters:[1,2,3,4].map(q=>({value:i>=4?12:1e9,basis:i>=4?'quarter_end':'single_quarter',status:'已核验',source:{report_period:`${y}-03-31`,source:'隔离测试',announcement_date:`${y}-04-30`}})),year_value:i>=4?12:4e9,year_status:'已核验',year_quarter:4,comparison:{value:10,status:'已计算'}}))}])),dividends:{2025:{per_share:1.2,payout_ratio:40,status:'已核验'},2026:{per_share:1.2,payout_ratio:40,status:'已核验'}},top:{report_period:'2026Q3',announcement_date:'2026-10-30',dividend_year:2025,payout_year:2025,summary:Object.fromEntries(['net_profit','deducted_net_profit','revenue'].map(key=>[key,{value:1e10,comparison:{value:10,status:'已计算'}}])),dividend:{implemented_per_share:1.2,approved_per_share:0,approved_status:'暂无记录',dividend_yield:4,status:'全年已核验'},payout:{payout_ratio:40,status:'已核验'}}};
 async function setup(page){
  const custom=[assets[0],...Array.from({length:14},(_,i)=>({...assets[1],symbol:String(600900+i),name:i?'测试股票'+i:'长江电力',industry_template:'utility_concession'}))];
- const state=await mockBackend(page,{customAssets:custom,detailQuarterly:quarter,annualBySymbol:Object.fromEntries(custom.slice(1).map(a=>[a.symbol,annual]))});await login(page);await page.locator('[data-research-nav]').click();await page.locator('#stock-body tr').first().click();await expect(page.locator('#pane-annual .av-kpis')).toBeVisible();return state;
+ const state=await mockBackend(page,{customAssets:custom,detailQuarterly:quarter,annualBySymbol:Object.fromEntries(custom.slice(1).map(a=>[a.symbol,annual]))});await login(page);await expect(page.locator('main > .section .tabs')).toBeHidden();await page.locator('[data-research-nav]').click();await page.locator('#stock-body tr').first().click();await expect(page.locator('#pane-annual .av-kpis')).toBeVisible();return state;
 }
 test('prototype layout fits desktop and narrow viewports with consistent value hierarchy',async({page})=>{
  const errors=[];page.on('pageerror',e=>errors.push(e.message));await setup(page);
@@ -180,4 +180,10 @@ test('cross menu browser history restores the visible page and current navigatio
 });
 test('mobile picker traps focus, isolates background and restores focus without changing desktop preference',async({page})=>{
  await page.setViewportSize({width:390,height:900});await setup(page);await page.locator('#stock-rail').click();await expect(page.locator('#picker-search')).toBeFocused();expect(await page.locator('#stock-detail-host').evaluate(el=>el.inert)).toBe(true);await page.keyboard.press('Escape');await expect(page.locator('#stock-rail')).toBeFocused();expect(await page.locator('#stock-detail-host').evaluate(el=>el.inert)).toBe(false);await page.setViewportSize({width:1149,height:900});await expect(page.locator('#stock-picker')).toBeVisible();
+});
+
+
+test('annual chart tooltip stays in viewport without a dialog ancestor or runtime errors',async({page})=>{
+ const errors=[];page.on('pageerror',error=>errors.push(error.message));await page.setViewportSize({width:1149,height:769});await setup(page);const canvas=page.locator('#pane-annual canvas').first();await canvas.hover({position:{x:80,y:55}});await expect(page.locator('#pane-annual .av-tip')).toBeVisible();
+ const box=await page.locator('#pane-annual .av-tip').boundingBox();expect(box.x).toBeGreaterThanOrEqual(0);expect(box.y).toBeGreaterThanOrEqual(0);expect(box.x+box.width).toBeLessThanOrEqual(1149);expect(box.y+box.height).toBeLessThanOrEqual(769);expect(errors).toEqual([]);await page.screenshot({path:evidence+'/年度_提示层.png'});
 });

@@ -54,7 +54,7 @@ try {
   }, session);
   const page = await context.newPage();
   const errors = [];
-  page.on('pageerror', error => errors.push(error.message));
+  page.on('pageerror', error => errors.push(error.stack || error.message));
   const allowed = new Set([new URL(pageUrl).origin, new URL(config.supabaseUrl).origin]);
   let releaseHistory;
   const historyGate = new Promise(resolve => {releaseHistory=resolve;});

@@ -152,7 +152,7 @@
           const line=document.createElement('div');line.textContent=label;tip.append(line);
         }
         tip.hidden=false;
-        const bounds=pane.closest('dialog').getBoundingClientRect(),box=tip.getBoundingClientRect();
+        const bounds=pane.closest('dialog')?.getBoundingClientRect() || {left:0,top:0,right:innerWidth,bottom:innerHeight},box=tip.getBoundingClientRect();
         tip.style.left=Math.max(bounds.left+8,Math.min(event.clientX+12,bounds.right-box.width-8))+'px';
         tip.style.top=Math.max(bounds.top+8,Math.min(event.clientY+12,bounds.bottom-box.height-8))+'px';
       };
