@@ -41,7 +41,7 @@ test('dividend summary distinguishes an empty stage from zero and preserves veri
   await mockBackend(page,{customAssets:[assets[0],{...assets[1],last_year_dividend:null,dividend_yield:null,
     implemented_dividend_per_share:1,approved_dividend_per_share:0,implemented_dividend_status:'已核验',approved_dividend_status:'暂无记录',
     dividend_yield_issue:'全年分红事项待确认',dividend_detail_issue:'已核验部分，全年分红事项待确认'}]});
-  await login(page);await page.locator('.tab[data-view="stock"]').click();
+  await login(page);await page.locator('[data-research-nav]').click();
   await expect(page.locator('#stock-body tr')).toHaveCount(1);
   await expect(page.locator('#stock-body tr td').nth(7)).toContainText('—');
   await page.locator('#stock-body tr').click();
@@ -58,7 +58,7 @@ test('dividend summary distinguishes an empty stage from zero and preserves veri
   await expect(detail).toContainText('全年分红事项待确认');
   await page.locator('[data-pane="annual"]').click();
   await expect(detail).toBeHidden();
-  await expect(amount).toBeHidden();
+  await expect(amount).toBeVisible();
 });
 
 test('stock valuation disclosure handles hover, touch, dates and missing evidence', async ({page}) => {
@@ -67,7 +67,7 @@ test('stock valuation disclosure handles hover, touch, dates and missing evidenc
     pb:{source:'eastmoney',trade_date:'2026-10-09',issue:'估值尚未更新至行情日'}
   }}]});
   await login(page);
-  await page.locator('.tab[data-view="stock"]').click();
+  await page.locator('[data-research-nav]').click();
   await page.locator('#stock-body tr').click();
   await page.locator('.modal-tab[data-pane="price"]').click();
 
@@ -123,7 +123,7 @@ test('stock dividend disclosure covers both stages, pending plans and confirmed 
       dividend_scope_status:'年度待确认',dividend_detail_issue:'全年分红事项待确认'},
   ]});
   await login(page);
-  await page.locator('.tab[data-view="stock"]').click();
+  await page.locator('[data-research-nav]').click();
   for (const [name,total,stages,issue,partial] of [
     ['长江电力','1.2000 元/股',['1.0000 元/股','0.2000 元/股']],
     ['待批准样本','—',['暂无记录','—'],'方案待批准'],
@@ -141,7 +141,7 @@ test('stock dividend disclosure covers both stages, pending plans and confirmed 
     await expect(panel).toBeVisible();
     await expect(panel.locator('dd')).toHaveText(stages);
     if (issue) await expect(panel).toContainText(issue);
-    await page.locator('[data-close="detail-modal"]').click();
+    await page.locator('#stock-back:visible, #detail-modal [data-close="detail-modal"]:visible').click();
     await expect(panel).toBeHidden();
   }
 });
@@ -232,7 +232,7 @@ async function mockBackend(page, options = {}) {
       return json(route, { allocation_type: payload.allocation_type, data_date: payload.data_date,
         version: state.writes.length, allocation: state.allocation });
     }
-    if (['/', '/dashboard_cache.js', '/dashboard_review.js', '/dashboard_review.css', '/dashboard_auth.js', '/dashboard_quarterly.js', '/dashboard_annual.js', '/dashboard_annual.css', '/dashboard_runtime.js'].includes(url.pathname)) return route.continue();
+    if (['/', '/dashboard_research.js', '/dashboard_research.css', '/dashboard_cache.js', '/dashboard_review.js', '/dashboard_review.css', '/dashboard_auth.js', '/dashboard_quarterly.js', '/dashboard_annual.js', '/dashboard_annual.css', '/dashboard_runtime.js'].includes(url.pathname)) return route.continue();
     state.unexpected.push(`${request.method()} ${url.pathname}`);
     return route.abort();
   });
@@ -249,7 +249,7 @@ async function login(page) {
 
 test('new review revision invalidates fundamentals cache even when publication version is unchanged',async({page})=>{
   const state=await mockBackend(page,{reviewSummary:{revision:1,pending_facts:0,pending_years:0,pending_publish:0}});
-  await login(page);await page.locator('.tab[data-view="stock"]').click();await page.locator('#stock-body tr').click();
+  await login(page);await page.locator('[data-research-nav]').click();await page.locator('#stock-body tr').click();
   await expect.poll(()=>state.requests.filter(p=>p.includes('dashboard-api/asset/600900')).length).toBe(2);
   const count=state.requests.length;state.reviewSummary.revision=2;state.reviewSummary.pending_facts=1;
   await page.evaluate(()=>window.TrendDashboardRuntime.refresh());
@@ -295,8 +295,8 @@ test('filters assets and opens index and stock details with chart labels', async
   await expect(page.locator('#dashboard-chart-tooltip')).toBeVisible();
   await page.locator('[data-range="3"]').first().click();
   await expect(page.locator('[data-range="3"]').first()).toHaveClass(/active/);
-  await page.locator('[data-close="detail-modal"]').click();
-  await page.locator('.tab[data-view="stock"]').click();
+  await page.locator('#stock-back:visible, #detail-modal [data-close="detail-modal"]:visible').click();
+  await page.locator('[data-research-nav]').click();
   await page.locator('#stock-search').fill('长江');
   await expect(page.locator('#stock-body tr')).toHaveCount(1);
   await expect(page.locator('#stock-body tr')).toContainText('1.2000');
@@ -322,11 +322,11 @@ test('closing index and stock details stays closed when their API responses arri
   await login(page);
   await expect(page.locator('#dashboard-publication-status')).toBeVisible();
   for (const type of ['index', 'stock']) {
-    if (type === 'stock') await page.locator('.tab[data-view="stock"]').click();
+    if (type === 'stock') await page.locator('[data-research-nav]').click();
     await page.locator(`#${type}-body tr`).first().click();
     await expect(page.locator('#detail-modal')).toBeVisible();
     await expect.poll(() => state.detailGates.length).toBe(1);
-    await page.locator('[data-close="detail-modal"]').click();
+    await page.locator('#stock-back:visible, #detail-modal [data-close="detail-modal"]:visible').click();
     await expect(page.locator('#detail-modal')).not.toBeVisible();
     const response = page.waitForResponse(res => res.url().includes('/dashboard-api/asset/'));
     state.detailGates.shift()();
@@ -445,7 +445,7 @@ test('shows published dividend gaps without inventing a zero yield', async ({ pa
     dividend_yield_status: '数据不足', dividend_yield_issue: issue
   }] });
   await login(page);
-  await page.locator('.tab[data-view="stock"]').click();
+  await page.locator('[data-research-nav]').click();
   const row = page.locator('#stock-body tr');
   await expect(row.getByTitle(issue).first()).toHaveText('—');
   await expect(row).not.toContainText('0.00%');
@@ -502,7 +502,7 @@ test('renders published quarterly figures, switches metrics, and shows source la
   };
   const state = await mockBackend(page, { detailQuarterly: quarterly, holdDetails: true });
   await login(page);
-  await page.locator('.tab[data-view="stock"]').click();
+  await page.locator('[data-research-nav]').click();
   await page.locator('#stock-body tr').click();
   await page.waitForFunction(() => window.__trendDashboardRuntime.fundamentalDetails.size > 0);
   await page.locator('.modal-tab[data-pane="quarter"]').click();
@@ -513,9 +513,9 @@ test('renders published quarterly figures, switches metrics, and shows source la
   await expect(page.locator('.quarter-matrix tbody tr').filter({hasText:'Q4'}).locator('td').last()).toHaveText('-');
   await expect(page.locator('.quarter-matrix tbody')).not.toContainText('亿元');
   await page.locator('#quarter-content [data-quarter-tip]').first().hover();
-  await expect(page.locator('#detail-modal #quarter-tooltip')).toBeVisible();
+  await expect(page.locator('#quarter-tooltip')).toBeVisible();
   await expect(page.locator('#quarter-tooltip')).toContainText('本期依据：2025-03-31 · 巨潮资讯');
-  const tooltipOnTop = await page.locator('#quarter-tooltip').evaluate(tip => tip.closest('dialog')?.open);
+  const tooltipOnTop = await page.locator('#quarter-tooltip').evaluate(tip => tip.parentElement===document.body);
   expect(tooltipOnTop).toBe(true);
   await page.locator('[data-quarter-metric="asset_liability_ratio"]').click();
   await expect(page.locator('#quarter-content .quarter-line-chart')).toBeVisible();
@@ -527,9 +527,9 @@ test('renders published quarterly figures, switches metrics, and shows source la
   await page.waitForFunction(() => window.__trendDashboardRuntime.histories.has('600900'));
   await expect(page.locator('#pane-quarter')).toBeVisible();
   await expect(page.locator('[data-quarter-metric="asset_liability_ratio"]')).toHaveClass(/active/);
-  await page.locator('[data-close="detail-modal"]').click();
+  await page.locator('#stock-back:visible, #detail-modal [data-close="detail-modal"]:visible').click();
   await page.evaluate(() => window.dispatchEvent(new Event('trend-dashboard-authenticated')));
-  await expect(page.locator('#dashboard-publication-status')).toBeVisible();
+  await expect(page.locator('#stock-research')).toBeVisible();
   await page.locator('#stock-body tr').click();
   await page.locator('.modal-tab[data-pane="quarter"]').click();
   await expect(page.locator('#pane-quarter')).toContainText('2025报告年度');
@@ -643,7 +643,7 @@ test('redraws chart after changing its time range without JavaScript errors', as
   page.on('pageerror', error => errors.push(error.message));
   await mockBackend(page);
   await login(page);
-  await page.locator('.tab[data-view="stock"]').click();
+  await page.locator('[data-research-nav]').click();
   await page.locator('#stock-body tr').click();
   await page.locator('.modal-tab[data-pane="price"]').click();
 
@@ -660,7 +660,7 @@ test('redraws chart after changing its time range without JavaScript errors', as
 test('stock list follows the compact field contract and latest report never falls back to annual assessment', async ({page}) => {
   const stock = {...assets[1], latest_financial_report_period:'2026-09-30', return_3y:0.35, price_return_3y:0.99, total_return_3y:1.2};
   await mockBackend(page,{customAssets:[assets[0],stock,{...stock,symbol:'600001',name:'测试异常',investment_advice:'暂停关注',fundamental_status:'稳健'}, {...stock,symbol:'600002',name:'基本面缺数',fundamental_status:'数据不足'}],detailAssessment:{report_period:'2025-12-31'}});
-  await login(page);await page.locator('.tab[data-view="stock"]').click();
+  await login(page);await page.locator('[data-research-nav]').click();
   await expect(page.locator('#stock-view thead th')).toHaveCount(19);
   await expect(page.locator('#stock-body tr').first().locator('td').nth(17)).toHaveText('+35.00%');
   await expect(page.locator('#stock-body tr').first().locator('td').last()).toHaveText('2026Q3');
@@ -669,10 +669,10 @@ test('stock list follows the compact field contract and latest report never fall
   await expect(page.locator('#stock-body tr')).toHaveCount(1);await expect(page.locator('#stock-body tr')).toContainText('测试异常');
   await page.locator('#stock-anomaly').uncheck();await page.locator('#stock-search').fill('长江');
   await page.locator('#stock-body tr').click();
-  await expect(page.locator('.stock-overview > .metric-card')).toHaveCount(7);
-  await expect(page.locator('.stock-overview .metric-card').filter({hasText:'最新财报报告期'})).toContainText('2026Q3');
+  await expect(page.locator('.stock-common > .metric-card')).toHaveCount(6);
+  await expect(page.locator('#stock-body tr').first().locator('td').last()).toContainText('2026Q3');
   await expect.poll(()=>page.evaluate(()=>stocks[detailIndex].assessment?.report_period)).toBe('2025-12-31');
-  await expect(page.locator('.stock-overview .metric-card').filter({hasText:'最新财报报告期'})).toContainText('2026Q3');
+  await expect(page.locator('#stock-body tr').first().locator('td').last()).toContainText('2026Q3');
   await expect(page.locator('#detail-position')).toHaveText('1 / 1');
   await expect(page.locator('#next-detail')).toBeDisabled();
 });
@@ -690,16 +690,16 @@ test('index related fields share one row and chart controls reset after close', 
   await page.locator('[data-ma="ma120"]').click();await page.locator('[data-ma="ma200"]').click();await page.locator('[data-trend-band="long"]').click();
   await expect(page.locator('[data-ma][aria-pressed="true"]')).toHaveCount(0);
   await expect(page.locator('[data-trend-band][aria-pressed="true"]')).toHaveCount(0);
-  await page.locator('[data-close="detail-modal"]').click();await page.locator('#index-body tr').click();
+  await page.locator('#stock-back:visible, #detail-modal [data-close="detail-modal"]:visible').click();await page.locator('#index-body tr').click();
   await expect(page.locator('[data-range="12"]')).toHaveAttribute('aria-pressed','true');
   await expect(page.locator('[data-ma="ma120"]')).toHaveAttribute('aria-pressed','true');
   await expect(page.locator('[data-trend-band="long"]')).toHaveAttribute('aria-pressed','true');
   await page.screenshot({path:'/tmp/implemented-index-detail.png'});
 });
 
-test('stock detail keeps tabs under the title while the price overview scrolls with its pane', async ({page}) => {
+test('stock page keeps tabs visible and scopes trend cards to price pane', async ({page}) => {
   await page.setViewportSize({width:1280,height:900});await mockBackend(page);await login(page);
-  await page.locator('.tab[data-view="stock"]').click();await page.locator('#stock-body tr').click();
+  await page.locator('[data-research-nav]').click();await page.locator('#stock-body tr').click();
   await page.locator('.modal-tab[data-pane="price"]').click();
 
   await expect(page.locator('#history-count')).toContainText('已加载 3 条');
@@ -707,39 +707,34 @@ test('stock detail keeps tabs under the title while the price overview scrolls w
   expect(Math.abs(legends[0]-legends[1])).toBeLessThan(10);
   await page.screenshot({path:'/tmp/implemented-stock-detail.png'});
   await page.setViewportSize({width:390,height:680});
-  const fixedTop=(await page.locator('.detail-fixed').boundingBox()).y;
-  const titleBottom=await page.locator('#detail-modal .modal-head').evaluate(el=>el.getBoundingClientRect().bottom);
-  expect(fixedTop).toBe(titleBottom);
-  const overviewTop=(await page.locator('.stock-overview').boundingBox()).y;
-  await page.locator('.detail-scroll').evaluate(el=>{el.scrollTop=el.scrollHeight;});
-  expect((await page.locator('.detail-fixed').boundingBox()).y).toBe(fixedTop);
-  expect((await page.locator('.stock-overview').boundingBox()).y).toBeLessThan(overviewTop);
+  await page.evaluate(()=>window.scrollTo(0,300));
+  await expect(page.locator('.modal-tabs')).toBeVisible();
   for (const pane of ['annual','quarter','source','price']) {
     await page.locator(`[data-pane="${pane}"]`).click();
     await expect(page.locator('#detail-modal .modal-pane:visible')).toHaveCount(1);
     await expect(page.locator(`#pane-${pane}`)).toBeVisible();
     if (pane !== 'price') await expect(page.locator('.stock-overview')).toBeHidden();
   }
-  await expect(page.locator('[data-close="detail-modal"]')).toBeVisible();
+  await expect(page.locator('#stock-back:visible, #detail-modal [data-close="detail-modal"]:visible')).toBeVisible();
   expect(await page.locator('.detail-scroll').evaluate(el=>el.clientHeight)).toBeGreaterThan(100);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });
 
 test('delayed stock keeps independent financial fields and shows a reason beside missing prices', async ({page}) => {
   await mockBackend(page,{customAssets:[assets[0],{...assets[1],data_status:'delayed',data_issue:'应有 2026-10-10，来源最新 2026-10-09',last_valid_trade_date:'2026-10-09', latest_financial_report_period:'2026-09-30'}]});
-  await login(page);await page.locator('.tab[data-view="stock"]').click();await page.locator('#stock-body tr').click();
+  await login(page);await page.locator('[data-research-nav]').click();await page.locator('#stock-body tr').click();
   await page.locator('.modal-tab[data-pane="price"]').click();
 
-  await expect(page.locator('#detail-title')).toContainText('—');
-  await expect(page.locator('#detail-subtitle')).toContainText('2026-10-09');
+  await expect(page.locator('.stock-market')).toContainText('—');
+  await expect(page.locator('.stock-date')).toContainText('2026-10-09');
   await expect(page.locator('.detail-warning')).toContainText('应有 2026-10-10');
-  await expect(page.locator('.stock-overview .metric-card').filter({hasText:'最新财报报告期'})).toContainText('2026Q3');
-  await expect(page.locator('.stock-overview .metric-card').filter({hasText:'股息率'}).locator('b')).toHaveText('—');
+  await expect(page.locator('#stock-body tr').first().locator('td').last()).toContainText('2026Q3');
+  await expect(page.locator('.stock-common .metric-card').filter({hasText:'股息率'}).locator('b')).toHaveText('—');
 });
 
 test('history basis changes give a usable refresh action while fundamentals stay available', async ({page}) => {
   const state=await mockBackend(page,{historyHandler:route=>json(route,{error:'history_basis_changed'},409)});
-  await login(page);await page.locator('.tab[data-view="stock"]').click();await page.locator('#stock-body tr').click();
+  await login(page);await page.locator('[data-research-nav]').click();await page.locator('#stock-body tr').click();
   await expect(page.locator('#history-count')).toContainText('历史价格口径已更新');
   await expect(page.locator('[data-detail-retry="history"]')).toHaveText('刷新看板');
   await page.locator('[data-pane="source"]').click();await expect(page.locator('#pane-source')).toContainText('2026Q2');
@@ -755,7 +750,7 @@ test('late failure from the old range does not replace the newly loaded chart', 
     if (url.searchParams.get('range')==='1y') {await oldResponse;return json(route,{error:'old_range_failed'},500);}
     return json(route,{history:[{trade_date:'2026-10-09',close:30},{trade_date:'2026-10-10',close:31}],pe_history:[]});
   }});
-  await login(page);await page.locator('.tab[data-view="stock"]').click();await expect(page.locator('#stock-body tr')).toHaveCount(1);await page.locator('#stock-body tr').click();
+  await login(page);await page.locator('[data-research-nav]').click();await expect(page.locator('#stock-body tr')).toHaveCount(1);await page.locator('#stock-body tr').click();
   await page.locator('.modal-tab[data-pane="price"]').click();
 
   await expect(page.locator('#history-count')).toContainText('正在加载');await page.locator('[data-range="60"]').click();
@@ -767,7 +762,7 @@ test('late failure from the old range does not replace the newly loaded chart', 
 
 test('stock navigation follows the visible sorted list and preserves chart choices', async ({page}) => {
   await mockBackend(page,{customAssets:[assets[0],assets[1],{...assets[1],symbol:'600001',name:'测试上涨',daily_return:0.03},{...assets[1],symbol:'600002',name:'测试下跌',daily_return:-0.02}]});
-  await login(page);await page.locator('.tab[data-view="stock"]').click();await expect(page.locator('#stock-body tr')).toHaveCount(3);
+  await login(page);await page.locator('[data-research-nav]').click();await expect(page.locator('#stock-body tr')).toHaveCount(3);
   await page.locator('[data-stock-sort="day"]').click();
   const first=await page.locator('#stock-body tr').first().locator('td b').innerText();
   const second=await page.locator('#stock-body tr').nth(1).locator('td b').innerText();
@@ -1208,7 +1203,7 @@ test('daily valuations retain simple headers, precise sorting and keyboard sourc
  await page.evaluate(()=>window.scrollTo(0,0));
  await percentile.locator('.pe-help').focus();
  await expect(page.locator('#dashboard-research-tooltip')).toContainText('历史不足10年');
- await page.locator('.tab[data-view="stock"]').click();
+ await page.locator('[data-research-nav]').click();
  const headers=await page.locator('.stock-observation-table th').allTextContents();
  expect(headers.slice(4,8).map(s=>s.replace(/[ ↕↑↓]+$/g,''))).toEqual(['PE','PB','股息率','每股分红']);
  await page.locator('[data-stock-sort="pe"]').click();
@@ -1220,7 +1215,7 @@ test('daily valuations retain simple headers, precise sorting and keyboard sourc
  await expect(page.locator('#dashboard-research-tooltip')).toContainText('东方财富 PB（MRQ）');
  await rows.first().click();
   await page.locator('.modal-tab[data-pane="price"]').click();
- await expect(page.locator('#detail-content')).toContainText('PE（TTM）');
+ await expect(page.locator('#detail-modal')).toContainText('PE（TTM）');
  await page.locator('[popovertarget="stock-detail-pe"]').focus();
  await page.keyboard.press('Enter');
  await expect(page.locator('#stock-detail-pe:popover-open dd')).toHaveText(['东方财富','2026-10-10','2026-10-10 19:00:00']);
@@ -1242,7 +1237,7 @@ test('annual detail uses one published value in KPI, chart and frozen table', as
     rows:{2023:{},2024:{},2025:row},statistics:{},comparison:{}};
   await mockBackend(page,{annualBySymbol:{600900:annual}});
   await login(page);
-  await page.locator('.tab[data-view=stock]').click();
+  await page.locator('[data-research-nav]').click();
   await page.locator('#stock-body tr').click();
   await expect(page.locator('#detail-modal .modal-tab')).toHaveText(['基本面—年度','基本面—季度','价格与趋势','数据说明']);
   const pane = page.locator('#pane-annual');
@@ -1274,7 +1269,7 @@ test('bank annual detail switches metrics without altering the card height', asy
   const bank = {...assets[1],name:'招商银行',symbol:'600036'};
   await mockBackend(page,{customAssets:[assets[0],bank],annualBySymbol:{600036:annual}});
   await login(page);
-  await page.locator('.tab[data-view=stock]').click();
+  await page.locator('[data-research-nav]').click();
   await expect(page.locator('#stock-body tr')).toHaveCount(1);
   await page.locator('#stock-body tr').click();
   await page.locator('.modal-tab[data-pane=annual]').click();
@@ -1286,4 +1281,67 @@ test('bank annual detail switches metrics without altering the card height', asy
   await pane.getByRole('button',{name:'拨备覆盖率',exact:true}).click();
   await expect(pane.locator('[data-av-panel=provision_coverage] canvas')).toBeVisible();
   expect((await card.boundingBox()).height).toBeCloseTo(height);
+});
+
+test('research route, filtered picker, keyboard, responsive drawer and history stay in sync',async({page})=>{
+  await page.setViewportSize({width:1280,height:900});
+  const extra={...assets[1],symbol:'600036',name:'招商银行',industry:'银行'};
+  await mockBackend(page,{customAssets:[assets[0],{...assets[1],industry:'电力'},extra]});await login(page);
+  await page.locator('[data-research-nav]').click();await page.locator('#stock-body tr').first().click();
+  await expect(page).toHaveURL(/#research\/stock\/600900\/annual$/);
+  await expect(page.locator('#stock-detail-page')).toBeVisible();
+  expect(await page.locator('#detail-modal').evaluate(e=>e.matches(':modal'))).toBe(false);
+  await page.locator('[data-pane="source"]').click();await page.locator('#next-detail').click();
+  await expect(page).toHaveURL(/600036\/source$/);await expect(page.locator('#detail-title')).toContainText('招商银行');
+  await expect(page.locator('#next-detail')).toBeDisabled();
+  await page.goBack();await expect(page.locator('#detail-title')).toContainText('长江电力');
+  await page.locator('#picker-search').fill('长江');await expect(page.locator('#next-detail')).toBeDisabled();
+  await page.locator('#picker-search').press('ArrowDown');await expect(page.locator('#detail-title')).toContainText('长江电力');
+  await page.locator('#picker-search').fill('');
+  for(const width of [800,799,390]){
+    await page.setViewportSize({width,height:900});
+    if(width<800){await page.locator('#stock-rail').click();await expect(page.locator('#stock-picker')).toBeVisible();await page.keyboard.press('Escape');await expect(page.locator('#stock-picker')).toBeHidden();}
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  }
+  await page.locator('#stock-back:visible, #detail-modal [data-close="detail-modal"]:visible').click();await expect(page.locator('#stock-research')).toBeVisible();
+});
+
+test('research detail link refresh restores stock and selected tab',async({page})=>{
+  await mockBackend(page);await login(page);await page.locator('[data-research-nav]').click();await page.locator('#stock-body tr').click();await page.locator('[data-pane="source"]').click();await page.reload();
+  await expect(page.locator('#detail-title')).toContainText('长江电力');await expect(page.locator('#pane-source')).toBeVisible();
+});
+
+
+test('industry filters use published classification and follow the current stock',async({page})=>{
+  await mockBackend(page,{customAssets:[assets[0],{...assets[1],industry:'电力'},{...assets[1],symbol:'600036',name:'招商银行',industry:'银行'}]});await login(page);await page.locator('[data-research-nav]').click();
+  await page.locator('#stock-industry').selectOption('银行');await expect(page.locator('#stock-body tr')).toHaveCount(1);await expect(page.locator('#stock-body tr')).toContainText('招商银行');
+  await page.locator('#stock-industry').selectOption('');await page.locator('#stock-body tr').first().click();await page.locator('#picker-scope').selectOption('all');await page.locator('#next-detail').click();await page.locator('#picker-scope').selectOption('industry');
+  await expect(page.locator('.picker-row')).toHaveCount(1);await expect(page.locator('.picker-row')).toContainText('招商银行');await expect(page.locator('#prev-detail')).toBeDisabled();
+});
+
+test('research removes duplicate headings and freezes stock identity and tabs below the main header',async({page})=>{
+  const years=Array.from({length:10},(_,i)=>2016+i);
+  const row={revenue:{value:1e10,sources:[]},net_profit:{value:1e9,sources:[]},roe:{value:12,sources:[]},free_cashflow:{value:1e9,sources:[]}};
+  await mockBackend(page,{annualBySymbol:{600900:{schema_version:1,layout:'nonfinancial',latest_year:2025,years,rows:Object.fromEntries(years.map(y=>[y,row])),statistics:{},comparison:{}}}});
+  await page.setViewportSize({width:1149,height:769});await login(page);await page.locator('[data-research-nav]').click();
+  await expect(page.locator('#stock-research > h2,#stock-research > h3')).toHaveCount(0);
+  await page.locator('#stock-body tr').click();await expect(page.locator('.av-kpis')).toBeVisible();
+  for(const width of [1149,800,799,390]){
+    await page.setViewportSize({width,height:769});await page.evaluate(()=>scrollTo(0,0));
+    await page.locator('#pane-annual canvas').first().hover();await page.mouse.wheel(0,700);
+    await expect.poll(()=>page.evaluate(()=>scrollY)).toBeGreaterThan(450);
+    if(width>=800){
+      await expect.poll(()=>page.evaluate(()=>{
+        const top=document.querySelector('.research-navigation').getBoundingClientRect();
+        const head=document.querySelector('#stock-page-header').getBoundingClientRect();
+        return head.top>=top.bottom-1;
+      })).toBe(true);
+      const clear=await page.locator('#detail-title').evaluate(el=>{const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.left+10,r.top+r.height/2));});expect(clear).toBe(true);
+      await expect(page.locator('.stock-compact-yield')).toBeVisible();
+      const bounds=await page.locator('#stock-picker').boundingBox();const bottom=await page.locator('.research-navigation').evaluate(el=>el.getBoundingClientRect().bottom);expect(bounds.y).toBeGreaterThanOrEqual(bottom);
+    }
+    await page.screenshot({path:`/tmp/stock-freeze-${width}.png`});
+    await page.locator('[data-pane="quarter"]').click();await expect(page.locator('#pane-quarter')).toBeVisible();await page.locator('[data-pane="annual"]').click();
+  }
+  await page.evaluate(()=>scrollTo(0,0));await expect(page.locator('.stock-common')).toBeVisible();
 });

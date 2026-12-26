@@ -33,6 +33,8 @@ jobs:
         run: |
           node --check codex/dashboard_auth.js
           node --check codex/dashboard_runtime.js
+          node --check codex/dashboard_research.js
+          node --check codex/dashboard_quarterly.js
           node --check codex/dashboard_annual.js
           node --check codex/dashboard_review.js
 

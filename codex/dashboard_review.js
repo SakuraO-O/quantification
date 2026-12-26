@@ -109,6 +109,7 @@ window.TrendReportYears=(()=>{
   const messages = {financial_version_changed:'该数据已有新版本。输入已保留，请取消后刷新核对。',dividend_version_changed:'该方案已有新版本。输入已保留，请取消后刷新核对。',financial_task_active:'该记录有活动核对任务，请稍后刷新。',dividend_task_active:'该方案有活动核对任务，请稍后刷新。',data_object_busy:'来源正在更新，请稍后重试。',financial_evidence_value_mismatch:'该来源记录不支持当前指标或数值，请选择对应正式报告。',dividend_evidence_incomplete:'该来源记录不能同时支持两项金额，请选择完整正式依据。',financial_basis_incomplete:'期间或来源口径尚不完整，请补齐真实依据。',dividend_basis_incomplete:'方案口径尚不完整，请补齐可靠来源。',dividend_year_zero_evidence:'尚无明确覆盖全年、无现金分红的正式依据。',dividend_year_changed:'年度事项已变化，请重新核对。',dividend_year_not_ready:'请先核实该年度的方案事项，或等待完整年报依据。',unauthorized:'登录已失效，请重新登录。'};
   function friendly(error) { const value=String(error.message || error);return Object.entries(messages).find(([key])=>value.includes(key))?.[1] || '操作未完成，请重试。已提交请求将按原请求编号查询处理。'; }
   function message(text, error=false) {const el=root.querySelector('#dd-message');el.textContent=text;el.className=error?'fm-form-error':'fm-action-result';el.hidden=!text;}
+  window.TrendDataNavigation = {show: showPage};
   const selectedView = () => state.views[state.tab];
   const filter = () => state.filters[state.tab];
   const modelFor = sid => state.bundle?.models.find(row=>row.security_id===sid);
@@ -594,7 +595,7 @@ window.TrendReportYears=(()=>{
     state.filters[state.tab]=category==='financial'?{stock:sid,year_from:period.slice(0,4),year_to:period.slice(0,4)}:category==='dividend'?{stock:sid,year_from:period.slice(0,4),year_to:period.slice(0,4)}:{stock:sid,start:period||'',end:period||''};
     state.views[state.tab]=category==='financial'?'metric':category==='dividend'?'plans':'daily';state.pages[state.tab+':'+selectedView()]=0;load();
   }
-  nav.addEventListener('click',event=>{const button=event.target.closest('[data-dd-page]');if(button)showPage(button.dataset.ddPage==='data');});
+  nav.addEventListener('click',event=>{const button=event.target.closest('[data-dd-page]');if(button&&!window.StockResearch)showPage(button.dataset.ddPage==='data');});
   root.addEventListener('change',event=>{
     if(event.target.matches('.report-year-input')){
       const error=window.TrendReportYears.error(root,'dd');if(error){message(error,true);return;}

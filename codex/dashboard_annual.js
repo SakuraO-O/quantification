@@ -62,8 +62,8 @@
       const pct = key === "roe" || key === "core_tier1_capital_ratio";
       const change = pct ? comparison[key] : current[key + "_yoy"];
       const label = key === "free_cashflow" ? `<span tabindex="0" title="${tipText}">${fields[key][0]}</span>` : fields[key][0];
-      return `<div><div class="av-kpi-label">${label}</div><div class="av-kpi-value"><strong>${cell(current[key], key, latest)}</strong>
-        <small>${fields[key][1]}</small>${change ? `<span class="av-kpi-change ${negative(change.value)}">${sign(change.value)}${format(change.value, "%")}${Number.isFinite(change.value) ? pct ? "个百分点" : "%" : ""}</span>` : ""}</div></div>`;
+      return `<div><div class="av-kpi-label">${label}<small>${latest} 年</small></div><div class="av-kpi-value"><strong>${cell(current[key], key, latest)}</strong>
+        <small>${fields[key][1]}</small>${change ? `<span class="av-kpi-change ${negative(change.value)} ${change.value>0?"pos":""}">${pct?"较上年":"同比"} ${sign(change.value)}${format(change.value, "%")}${Number.isFinite(change.value) ? pct ? "个百分点" : "%" : ""}</span>` : ""}</div></div>`;
     }).join("");
     const earnings = card("营收与利润", pair(chart("亿元",[series("revenue")]), chart("亿元",[series("net_profit","bar"),series("deducted_net_profit","line",teal)])),true);
     const returnCard = card("资本回报", chart("%",[series("roe")]), !bank && !nonfinancial);
@@ -89,7 +89,7 @@
     const columns = render => groups.map(([,keys]) => keys.map((key,index) => render(key,index === 0 ? ' class="av-group-start"' : "")).join("")).join("");
     const tableRow = (title, render) => `<tr><th scope="row" class="av-year">${title}</th>${columns((key,attrs) => `<td${attrs}>${render(key)}</td>`)}</tr>`;
     const interval = years.at(-1) - years[0];
-    return `<p class="av-caption">${latest} 年度</p><div class="av-kpis">${kpis}</div>
+    return `<div class="av-kpis">${kpis}</div>
       <div class="av-grid">${earnings}${returnCard}${margin}${later}</div>
       <section class="av-card av-table-section"><header><h4 id="annual-summary-title">年度数据汇总</h4></header>
       <div class="av-table" role="region" aria-labelledby="annual-summary-title" tabindex="0"><table>

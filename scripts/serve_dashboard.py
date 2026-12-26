@@ -18,6 +18,8 @@ from tempfile import TemporaryDirectory
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SOURCE_DIR = REPO_ROOT / "codex"
 PAGE_ASSETS = (
+    ("dashboard_research.js", "dashboard_research.js"),
+    ("dashboard_research.css", "dashboard_research.css"),
     ("dashboard_example.html", "index.html"),
     ("dashboard_config.js", "dashboard_config.js"),
     ("dashboard_auth.js", "dashboard_auth.js"),
