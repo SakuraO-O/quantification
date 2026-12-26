@@ -329,3 +329,5 @@ body:has(#stock-detail-page:not([hidden])):not(.stock-picker-open):not(:has(dial
 a.focus-card{display:block;text-decoration:none;color:inherit;font:inherit}
 #stock-detail-page{overflow-anchor:none}
 @media(max-width:799px){#stock-detail-page .stock-common{row-gap:10px}#stock-detail-page .stock-common>.metric-card:nth-child(n){border-left:0}}
+/* Author display rules must not override the removed watch switcher's hidden state. */
+.tabs[hidden]{display:none!important}
