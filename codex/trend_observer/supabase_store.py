@@ -96,6 +96,13 @@ class SupabaseStore:
             headers=merged_headers,
             timeout=self.timeout,
         )
+        if not response.ok and path == "/rest/v1/rpc/finish_dashboard_publication":
+            try:
+                error = response.json()
+            except ValueError:
+                error = {"message": "Database response was not JSON"}
+            detail = {key: error.get(key) for key in ("code", "message", "details", "hint")}
+            raise RuntimeError("Publication database error " + json.dumps(detail, ensure_ascii=False))
         response.raise_for_status()
         if not response.content:
             return None
