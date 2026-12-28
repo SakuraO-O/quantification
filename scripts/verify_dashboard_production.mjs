@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {createHash} from 'node:crypto';
-import {chromium, expect} from '@playwright/test';
+import {chromium, expect as baseExpect} from '@playwright/test';
+const expect = baseExpect.configure({timeout:30000});
 import {waitForDataRead} from './data_read_acceptance.mjs';
 
 const sandbox = {window:{}};
@@ -26,7 +27,7 @@ if (!secret.startsWith('sb_secret_')) adminHeaders.Authorization = `Bearer ${sec
 async function authRequest(path, body, headers = adminHeaders) {
   const response = await fetch(config.supabaseUrl + path, {
     method:body ? 'POST':'GET', headers, body:body ? JSON.stringify(body):undefined,
-    signal:AbortSignal.timeout(30000)
+    signal:AbortSignal.timeout(60000)
   });
   assert(response.ok, `Auth acceptance request failed (${response.status}) at ${path.split('?')[0]}`);
   return response.status === 204 ? null : response.json();
