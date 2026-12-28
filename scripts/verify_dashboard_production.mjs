@@ -13,7 +13,7 @@ const secret = process.env.SUPABASE_SECRET_KEY;
 assert(secret, 'Missing production server key');
 assert.equal(config.supabaseUrl, process.env.SUPABASE_URL?.replace(/\/$/, ''));
 const revision = process.env.GITHUB_SHA || 'acceptance';
-for (const file of ['dashboard_example.html', 'dashboard_config.js', 'dashboard_auth.js', 'dashboard_quarterly.js', 'dashboard_runtime.js', 'dashboard_review.js', 'dashboard_cache.js', 'dashboard_review.css', 'dashboard_annual.js', 'dashboard_annual.css', 'dashboard_research.js', 'dashboard_research.css']) {
+for (const file of ['dashboard_example.html', 'dashboard_config.js', 'dashboard_auth.js', 'dashboard_quarterly.js', 'dashboard_runtime.js', 'dashboard_review.js', 'dashboard_cache.js', 'dashboard_review.css', 'dashboard_annual.js', 'dashboard_annual.css', 'dashboard_research.js', 'dashboard_research.css', 'dashboard_data_query.js', 'dashboard_data_query.css', 'dashboard_stock_query.js', 'dashboard_stock_query.css']) {
   const path = file === 'dashboard_example.html' ? 'index.html' : file;
   const response = await fetch(`${pageUrl}${path}?verify=${revision}`, {signal:AbortSignal.timeout(30000)});
   assert(response.ok, `Deployed asset unavailable: ${file}`);
@@ -242,6 +242,35 @@ try {
     annualAcceptance.push({symbol:sample.symbol,year:sample.year,metric:sample.metric,value:entry.value});
     await page.locator('#stock-back:visible, #detail-modal [data-close="detail-modal"]:visible').click();
   }
+  const capAcceptance = [];
+  const securities = await authRequest('/rest/v1/securities?select=security_id,symbol&is_active=eq.true&asset_type=eq.' + encodeURIComponent('股票'));
+  for (const stock of overview.assets.filter(item => item.asset_type === '股票')) {
+    const cap = stock.valuation?.market_cap;
+    const day = stock.last_valid_trade_date || stock.trade_date;
+    assert(Number.isFinite(stock.market_cap) && stock.market_cap > 0, 'Missing current market cap: '+stock.symbol);
+    assert.equal(cap.value, stock.market_cap);
+    assert.equal(cap.trade_date, day);
+    assert.equal(cap.source, 'eastmoney');assert.equal(cap.raw_field, 'TOTAL_MARKET_CAP');assert.equal(cap.unit, 'CNY');
+    const sid = securities.find(item => item.symbol === stock.symbol)?.security_id;
+    assert(sid, 'Unknown stock security');
+    const facts = await authRequest('/rest/v1/valuation_daily?security_id=eq.'+sid+'&trade_date=eq.'+day+'&valuation_type=eq.market_cap');
+    assert.equal(facts.length,1);assert.equal(Number(facts[0].value),stock.market_cap);
+    assert.equal(facts[0].ingestion_source_record_id,cap.source_record_id);
+    const sources = await authRequest('/rest/v1/ingestion_source_records?ingestion_source_record_id=eq.'+cap.source_record_id);
+    assert.equal(sources.length,1);
+    const observed = sources[0].metadata.values.find(item=>item.trade_date===day && item.valuation_type==='market_cap');
+    assert.equal(observed.unit,'CNY');assert.equal(observed.value,stock.market_cap);
+    const detail = await authRequest('/functions/v1/dashboard-api/asset/'+stock.symbol+'?section=fundamentals&version='+overview.version,undefined,{apikey:config.publishableKey,Authorization:'Bearer '+session.access_token});
+    assert.equal(detail.version,overview.version);assert.equal(detail.asset.market_cap,stock.market_cap);
+    await page.evaluate(symbol => { location.hash='#research/stock/'+symbol+'/annual'; },stock.symbol);
+    await expect(page.locator('#detail-title')).toContainText(stock.name);
+    const trigger=page.locator('[popovertarget="stock-detail-market-cap"]');
+    await expect(trigger).toHaveText((stock.market_cap/1e8).toFixed(2));
+    await trigger.hover();await expect(page.locator('#stock-detail-market-cap:popover-open')).toContainText(day);
+    await expect(page.locator('#stock-detail-market-cap:popover-open')).toContainText('东方财富');
+    await page.locator('#stock-back').click();
+    capAcceptance.push({symbol:stock.symbol,day,value:stock.market_cap,source_record_id:cap.source_record_id});
+  }
   assert(overview.review && Number.isInteger(overview.review.pending_facts), 'Live review summary missing');
   const bundleStarted=Date.now();
   const bundleResponse = page.waitForResponse(r => r.request().method() === 'GET' && new URL(r.url()).pathname.endsWith('/quarterly-review/data/page'),{timeout:30000});
@@ -326,7 +355,7 @@ try {
     five_year_rows:window.__trendDashboardRuntime.histories.get('sh600938').history.length,
     status:document.querySelector('#dashboard-publication-status').textContent
   }));
-  console.log(JSON.stringify({production_acceptance:'passed',cosco_dividend_acceptance:coscoDividendAcceptance,cnooc_dividend_acceptance:cnoocDividendAcceptance,annual_acceptance:annualAcceptance,stock_overview_acceptance:stockOverviewAcceptance,cache_acceptance:cacheAcceptance,data_first_page_ms:bundleReadMs,data_page_bytes:Buffer.byteLength(JSON.stringify(firstPage)),data_report_rows:firstPage.total,paged_views:pagedViews,...result,review_counts:{pending_facts:overview.review.pending_facts,pending_years:overview.review.pending_years}}));
+  console.log(JSON.stringify({production_acceptance:'passed',market_cap_acceptance:capAcceptance,cosco_dividend_acceptance:coscoDividendAcceptance,cnooc_dividend_acceptance:cnoocDividendAcceptance,annual_acceptance:annualAcceptance,stock_overview_acceptance:stockOverviewAcceptance,cache_acceptance:cacheAcceptance,data_first_page_ms:bundleReadMs,data_page_bytes:Buffer.byteLength(JSON.stringify(firstPage)),data_report_rows:firstPage.total,paged_views:pagedViews,...result,review_counts:{pending_facts:overview.review.pending_facts,pending_years:overview.review.pending_years}}));
 } finally {
   if (browser) await browser.close();
   const response = await fetch(config.supabaseUrl+'/auth/v1/logout?scope=local', {

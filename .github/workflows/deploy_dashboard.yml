@@ -13,6 +13,10 @@ on:
       - "codex/dashboard_runtime.js"
       - "codex/dashboard_research.js"
       - "codex/dashboard_research.css"
+      - "codex/dashboard_data_query.js"
+      - "codex/dashboard_data_query.css"
+      - "codex/dashboard_stock_query.js"
+      - "codex/dashboard_stock_query.css"
       - "codex/dashboard_quarterly.js"
       - "codex/dashboard_annual.js"
       - "codex/dashboard_annual.css"
@@ -40,7 +44,7 @@ jobs:
         run: |
           mkdir -p codex/site
           cp codex/dashboard_example.html codex/site/index.html
-          cp codex/dashboard_config.js codex/dashboard_auth.js codex/dashboard_quarterly.js codex/dashboard_runtime.js codex/dashboard_review.js codex/dashboard_cache.js codex/dashboard_review.css codex/dashboard_annual.js codex/dashboard_annual.css codex/dashboard_research.js codex/dashboard_research.css codex/site/
+          cp codex/dashboard_config.js codex/dashboard_auth.js codex/dashboard_quarterly.js codex/dashboard_runtime.js codex/dashboard_review.js codex/dashboard_cache.js codex/dashboard_review.css codex/dashboard_annual.js codex/dashboard_annual.css codex/dashboard_research.js codex/dashboard_research.css codex/dashboard_data_query.js codex/dashboard_data_query.css codex/dashboard_stock_query.js codex/dashboard_stock_query.css codex/site/
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

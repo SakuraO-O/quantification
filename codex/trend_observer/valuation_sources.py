@@ -181,7 +181,7 @@ def fetch_valuation_batch(asset: dict, *, session=None, start_date=None, end_dat
 
 
 EASTMONEY_VALUE_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
-STOCK_METHODS = {"pe": "PE_TTM", "pb": "PB_MRQ"}
+STOCK_METHODS = {"pe": "PE_TTM", "pb": "PB_MRQ", "market_cap": "TOTAL_MARKET_CAP"}
 
 
 def source_number(value):
@@ -193,6 +193,12 @@ def source_number(value):
         return number if math.isfinite(number) else None
     except (ValueError, TypeError):
         return None
+
+
+def stock_value(kind, value):
+    """Market cap is source-reported CNY, not a price/share-count estimate."""
+    number = source_number(value)
+    return None if kind == "market_cap" and (number is None or number <= 0) else number
 
 
 def fetch_eastmoney_stock_valuations(session, asset, start_date, end_date):
@@ -226,11 +232,14 @@ def fetch_eastmoney_stock_valuations(session, asset, start_date, end_date):
                 raise ValueError("东方财富估值出现重复交易日")
             seen.add(day)
             for kind, field in STOCK_METHODS.items():
-                value = source_number(row.get(field))
-                observations.append({"trade_date": day, "valuation_type": kind, "value": value,
-                                     "raw_field": field, "issue": None if value is not None else f"东方财富{field}未返回有效数值"})
+                value = stock_value(kind, row.get(field))
+                observation = {"trade_date": day, "valuation_type": kind, "value": value,
+                               "raw_field": field, "issue": None if value is not None else f"东方财富{field}未返回有效数值"}
+                if kind == "market_cap":
+                    observation["unit"] = "CNY"
+                observations.append(observation)
         page += 1
-    return ValuationBatch("eastmoney", EASTMONEY_VALUE_URL, "eastmoney_PE_TTM_PB_MRQ_daily",
+    return ValuationBatch("eastmoney", EASTMONEY_VALUE_URL, "eastmoney_PE_TTM_PB_MRQ_TOTAL_MARKET_CAP_daily",
                           sorted(observations, key=lambda row: (row["trade_date"], row["valuation_type"])))
 
 
@@ -245,12 +254,15 @@ def stock_valuation_at(rows, quote_date, source_records=()):
         lineage = records.get(str(row.get("ingestion_source_record_id")), {})
         compatible = row.get("source") == "eastmoney" and row.get("methodology") == field
         same_day = str(row.get("trade_date")) == str(quote_date)
-        value = source_number(row.get("value")) if compatible and same_day else None
+        value = stock_value(kind, row.get("value")) if compatible and same_day else None
         issue = None if value is not None else (row.get("issue") if same_day and compatible else None)
         if not issue and value is None:
-            issue = "估值尚未更新至行情日" if row and not same_day else "缺少东方财富" + field + "估值"
+            label = "总市值" if kind == "market_cap" else "估值"
+            issue = label + "尚未更新至行情日" if row and not same_day else "缺少东方财富" + field + label
         result[kind] = {"value": value, "source": row.get("source"), "methodology": row.get("methodology"),
                         "raw_field": field, "trade_date": row.get("trade_date"),
                         "fetched_at": row.get("fetched_at") or lineage.get("fetched_at"),
                         "source_record_id": row.get("ingestion_source_record_id"), "issue": issue}
+        if kind == "market_cap":
+            result[kind]["unit"] = "CNY"
     return result

@@ -232,7 +232,7 @@ async function mockBackend(page, options = {}) {
       return json(route, { allocation_type: payload.allocation_type, data_date: payload.data_date,
         version: state.writes.length, allocation: state.allocation });
     }
-    if (['/', '/dashboard_research.js', '/dashboard_research.css', '/dashboard_cache.js', '/dashboard_review.js', '/dashboard_review.css', '/dashboard_auth.js', '/dashboard_quarterly.js', '/dashboard_annual.js', '/dashboard_annual.css', '/dashboard_runtime.js'].includes(url.pathname)) return route.continue();
+    if (['/', '/dashboard_data_query.js', '/dashboard_data_query.css', '/dashboard_stock_query.js', '/dashboard_stock_query.css', '/dashboard_research.js', '/dashboard_research.css', '/dashboard_cache.js', '/dashboard_review.js', '/dashboard_review.css', '/dashboard_auth.js', '/dashboard_quarterly.js', '/dashboard_annual.js', '/dashboard_annual.css', '/dashboard_runtime.js'].includes(url.pathname)) return route.continue();
     state.unexpected.push(`${request.method()} ${url.pathname}`);
     return route.abort();
   });
@@ -665,9 +665,9 @@ test('stock list follows the compact field contract and latest report never fall
   await expect(page.locator('#stock-body tr').first().locator('td').nth(17)).toHaveText('+35.00%');
   await expect(page.locator('#stock-body tr').first().locator('td').last()).toHaveText('2026Q3');
   expect(await page.locator('#stock-view col').evaluateAll(cols=>cols.map(col=>col.getAttribute('style')))).toHaveLength(19);
-  await page.locator('#stock-anomaly').check();
+  await page.locator('.sq-anomaly').click();
   await expect(page.locator('#stock-body tr')).toHaveCount(1);await expect(page.locator('#stock-body tr')).toContainText('测试异常');
-  await page.locator('#stock-anomaly').uncheck();await page.locator('#stock-search').fill('长江');
+  await page.locator('.sq-anomaly').click();await page.locator('#stock-search').fill('长江');
   await page.locator('#stock-body tr').click();
   await expect(page.locator('.stock-common > .metric-card')).toHaveCount(6);
   await expect(page.locator('#stock-body tr').first().locator('td').last()).toContainText('2026Q3');
@@ -958,12 +958,12 @@ test('data details has the approved four tabs and dynamic filters with real curr
   await expect(page.locator('#review-entry')).toHaveCount(0);
   await expect(page.locator('[data-dd-tab]')).toHaveText(['财报数据','分红数据','行情数据','来源与更新']);
   await page.locator('[data-dd-view=metric]').click();
-  await page.locator('[data-dd-filter=metric]').selectOption('revenue');
+  await selectQuery(page,'metric','revenue');
   await expect(page.locator('#dd-table tbody tr')).toHaveCount(2);
   await page.locator('[data-dd-view=year]').click();
   await expect(page.locator('[data-dd-filter=metric]')).toHaveCount(0);
   await expect(page.locator('#dd-table')).toContainText('暂无符合条件的数据');
-  await page.locator('.report-year-clear').click();
+  await page.locator('[data-dq-pop=years]').click();await page.locator('[data-dq-range-clear]').click();
   await expect(page.locator('#dd-table tbody tr')).toHaveCount(1);
   await expect(page.locator('#dd-table')).toContainText('归母净利润');
   await page.locator('[data-dd-view=quarter]').click();
@@ -972,7 +972,7 @@ test('data details has the approved four tabs and dynamic filters with real curr
 });
 test('financial edits preserve precision, conflict input, evidence and opened navigation order',async({page})=>{
   const state=await detailsBackend(page);await openDetails(page);
-  await page.locator('[data-dd-view=metric]').click();await page.locator('[data-dd-filter=metric]').selectOption('revenue');
+  await page.locator('[data-dd-view=metric]').click();await selectQuery(page,'metric','revenue');
   await page.locator('[data-dd-open^="financial:"]').first().click();
   await page.locator('[data-dd-form=edit]').click();await page.locator('[name=value]').fill('123.12345678901234');
   await expect(page.locator('[data-dd-next]')).toBeDisabled();
@@ -991,7 +991,7 @@ test('financial edits preserve precision, conflict input, evidence and opened na
   await page.locator('[data-dd-next]').click();await expect(page.locator('#financial-detail')).toContainText('2026-03-31');
 });
 test('dividend edit confirms both amounts and keeps annual scope independent with zero disabled',async({page})=>{
-  const state=await detailsBackend(page);await openDetails(page);await page.locator('[data-dd-tab=dividend]').click();await page.locator('.report-year-clear').click();
+  const state=await detailsBackend(page);await openDetails(page);await page.locator('[data-dd-tab=dividend]').click();await page.locator('[data-dq-pop=years]').click();await page.locator('[data-dq-range-clear]').click();
   await page.locator('[data-dd-open^="dividend:"]').first().click();
   await expect(page.locator('[data-dd-form=confirm]')).toBeDisabled();
   await page.locator('[data-dd-form=edit]').click();await page.locator('[name=total]').fill('123456789.123456');
@@ -1009,7 +1009,7 @@ test('dividend edit confirms both amounts and keeps annual scope independent wit
 test('market defaults and reset use Beijing previous seven dates and preserve independent sources',async({page})=>{
   await page.clock.install({time:new Date('2026-12-07T03:00:00Z')});await detailsBackend(page);await openDetails(page);
   await page.locator('[data-dd-tab=market]').click();await expect(page.locator('[data-dd-filter=start]')).toHaveValue('2026-11-30');await expect(page.locator('[data-dd-filter=end]')).toHaveValue('2026-12-06');
-  await page.locator('[data-dd-filter=start]').fill('2026-01-01');await page.locator('[data-dd-reset]').click();await expect(page.locator('[data-dd-filter=start]')).toHaveValue('2026-11-30');
+  await page.locator('[data-dq-pop=dates]').click();await page.getByLabel('查询开始日期').fill('2026-01-01');await page.locator('[data-dq-range-apply]').click();await page.locator('[data-dd-reset]').click();await expect(page.locator('[data-dd-filter=start]')).toHaveValue('2026-11-30');
   await page.locator('[data-dd-market]').first().click();await expect(page.locator('#financial-detail')).toContainText('腾讯行情');await expect(page.locator('#financial-detail')).toContainText('东方财富');await expect(page.locator('#financial-detail')).toContainText('未确认');
   await expect(page.locator('[data-dd-form]')).toHaveCount(0);
   await page.locator('[data-dd-close]').click();await page.locator('[data-dd-view=signals]').click();
@@ -1017,7 +1017,7 @@ test('market defaults and reset use Beijing previous seven dates and preserve in
   await expect(page.locator('[data-dd-filter=source]')).toHaveCount(0);
 });
 test('source modal preserves history on return and attention through real retry states',async({page})=>{
-  await page.clock.install();const state=await detailsBackend(page);await openDetails(page);await page.locator('[data-dd-tab=sources]').click();await page.locator('[data-dd-filter=status]').selectOption('attention');
+  await page.clock.install();const state=await detailsBackend(page);await openDetails(page);await page.locator('[data-dd-tab=sources]').click();await selectQuery(page,'status','attention');
   await page.locator('[data-dd-source-object$=financial]').click();await page.locator('[data-dd-history=job-old] summary').click();
   await page.locator('#sources-detail [data-dd-source]').click();await page.locator('[data-dd-source-back]').click();await expect(page.locator('[data-dd-history=job-old]')).toHaveAttribute('open','');
   await page.locator('#sources-detail [data-dd-retry]').click();await expect(page.locator('#sources-detail')).toContainText('正在更新');await expect(page.locator('#dd-table tbody tr')).toHaveCount(2);
@@ -1065,7 +1065,7 @@ test('changed inputs cannot claim an old cached publication as their adopted ver
 
 test('annual rows without scheme results explain missing values without claiming verified amounts',async({page})=>{
  const state=await detailsBackend(page);state.data.models[0].annual_rows=[];state.data.annual[0].ready=false;
- await openDetails(page);await page.locator('[data-dd-tab=dividend]').click();await page.locator('.report-year-clear').click();await page.locator('[data-dd-view=years]').click();
+ await openDetails(page);await page.locator('[data-dd-tab=dividend]').click();await page.locator('[data-dq-pop=years]').click();await page.locator('[data-dq-range-clear]').click();await page.locator('[data-dd-view=years]').click();
  await expect(page.locator('#dd-table tbody')).toContainText('等待年报');
  await expect(page.locator('#dd-table tbody')).not.toContainText('已核实部分');
  state.data.annual[0].ready=true;await page.locator('[data-dd-refresh]').click();
@@ -1087,7 +1087,7 @@ test('financial pages query only current logical rows, retain cross-page navigat
  const state=await detailsBackend(page),template=state.data.financial[0];state.data.financial=[];
  for(let year=2000;year<2026;year++)for(const month of ['03-31','06-30','09-30','12-31'])for(let mi=0;mi<6;mi++)state.data.financial.push({...template,id:`paged-${year}-${month}-${mi}`,report_period:`${year}-${month}`,report_year:year,metric_code:['revenue','net_profit','deducted_net_profit','operating_cashflow','roe','asset_liability_ratio'][mi],is_current:true,period_type:mi===5?'quarter_end':month==='12-31'?'annual':'year_to_date'});
  const requests=[];page.on('request',r=>{if(r.url().includes('/quarterly-review/data/'))requests.push(new URL(r.url()));});
- await openDetails(page);await page.locator('.report-year-clear').click();await expect(page.locator('#dd-pages')).toContainText('共 104 条');await expect(page.locator('#dd-table tbody tr')).toHaveCount(50);
+ await openDetails(page);await page.locator('[data-dq-pop=years]').click();await page.locator('[data-dq-range-clear]').click();await expect(page.locator('#dd-pages')).toContainText('共 104 条');await expect(page.locator('#dd-table tbody tr')).toHaveCount(50);
  expect(requests.some(u=>u.pathname.endsWith('/bundle'))).toBe(false);
  const first=await page.locator('[data-dd-open^="financial:"]').first().getAttribute('data-dd-open');
  await page.locator('[data-dd-page-step="1"]').click();await expect(page.locator('#dd-pages')).toContainText('2 / 3');
@@ -1099,21 +1099,26 @@ test('financial pages query only current logical rows, retain cross-page navigat
  await page.locator(`[data-dd-open="${lastId}"]`).click();await expect(page.locator('[data-dd-next]')).toBeEnabled();
  await page.locator('[data-dd-next]').click();await expect(page.locator('#financial-detail')).toContainText(state.data.financial.find(r=>'financial:'+r.id===next).report_period);
  await page.locator('[data-dd-close]').click();
- await page.locator('[data-dd-view=metric]').click();await page.locator('[data-dd-filter=metric]').selectOption('revenue');await expect(page.locator('#dd-pages')).toContainText('共 104 条');
+ await page.locator('[data-dd-view=metric]').click();await selectQuery(page,'metric','revenue');await expect(page.locator('#dd-pages')).toContainText('共 104 条');
  await page.locator('[data-dd-view=year]').click();await expect(page.locator('#dd-pages')).toContainText('共 26 条');
  const query=requests.filter(u=>u.pathname.endsWith('/page')).at(-1).searchParams;expect(query.has('metric')).toBe(false);expect(query.has('history')).toBe(false);
 });
 
 
-test('v2 cached pages render before version confirmation, unchanged checks read no page or options',async({page})=>{
+test('v2 cached pages confirm versions silently, avoid unchanged reads and still show failures',async({page})=>{
  const state=await detailsBackend(page,{v2:true});await openDetails(page);await page.locator('[data-dd-view=metric]').click();await expect(page.locator('#dd-table tbody tr')).toHaveCount(12);
  const count=state.backend.requests.length;let release;const gate=new Promise(resolve=>{release=resolve;});
  await page.route('**/quarterly-review/data/revisions',async route=>{await gate;return route.fallback();});
- await page.locator('[data-dd-view=period]').click();await expect(page.locator('#dd-table tbody tr')).toHaveCount(2);await expect(page.locator('#dd-message')).toContainText('正在核对缓存版本');
+ await page.locator('[data-dd-view=period]').click();await expect(page.locator('#dd-table tbody tr')).toHaveCount(2);await expect(page.locator('#dd-message')).toBeHidden();
  expect(state.backend.requests.slice(count).some(r=>r.includes('/data/page'))).toBe(false);
- release();await expect(page.locator('#dd-message')).toBeHidden();
+ release();await expect.poll(()=>page.evaluate(()=>window.__trendDataPerformance.at(-1)?.cache)).toBe(true);await expect(page.locator('#dd-message')).toBeHidden();
  const metric=await page.evaluate(()=>window.__trendDataPerformance.at(-1));expect(metric.cache).toBe(true);expect(metric.visible_ms).toBeLessThan(100);
  expect(state.backend.requests.filter(r=>r.includes('/data/options'))).toHaveLength(1);
+ const pageReads=state.backend.requests.filter(r=>r.includes('/data/page')).length;
+ await page.route('**/quarterly-review/data/revisions',route=>json(route,{error:'unavailable'},500));
+ await page.locator('[data-dd-view=metric]').click();await expect(page.locator('#dd-table tbody tr')).toHaveCount(12);
+ await expect(page.locator('#dd-message')).toContainText('数据读取失败');await expect(page.locator('#dd-message')).toHaveClass('fm-form-error');
+ expect(state.backend.requests.filter(r=>r.includes('/data/page'))).toHaveLength(pageReads);
 });
 test('v2 detail is aggregated and a changed revision reloads the cached page',async({page})=>{
  const state=await detailsBackend(page,{v2:true});await openDetails(page);const count=state.backend.requests.length;
@@ -1131,10 +1136,12 @@ test('v2 cached returns and changed revisions preserve per-query scroll and visi
  const position=await page.locator('#dd-table').evaluate(el=>{el.style.height='80px';el.style.width='400px';el.style.overflow='auto';el.scrollTop=50;el.scrollLeft=100;return {top:el.scrollTop,left:el.scrollLeft};});
  expect(position.top).toBeGreaterThan(0);expect(position.left).toBeGreaterThan(0);
  await page.locator('[data-dd-view=metric]').click();await expect(page.locator('#dd-table tbody tr')).toHaveCount(12);
- await page.locator('[data-dd-view=period]').click();await expect(page.locator('#dd-message')).toBeHidden();
+ const firstChecks=await page.evaluate(()=>window.__trendDataPerformance.length);
+ await page.locator('[data-dd-view=period]').click();await expect.poll(()=>page.evaluate(()=>window.__trendDataPerformance.length)).toBe(firstChecks+1);await expect(page.locator('#dd-message')).toBeHidden();
  const scroll=()=>page.locator('#dd-table').evaluate(el=>({top:el.scrollTop,left:el.scrollLeft}));expect(await scroll()).toEqual(position);
  state.revisions.objects[state.data.stocks[0].security_id].inputs.financial++;
- await page.locator('[data-dd-view=period]').click();await expect(page.locator('#dd-message')).toBeHidden();expect(await scroll()).toEqual(position);
+ const changedChecks=await page.evaluate(()=>window.__trendDataPerformance.length);
+ await page.locator('[data-dd-view=period]').click();await expect.poll(()=>page.evaluate(()=>window.__trendDataPerformance.length)).toBe(changedChecks+1);await expect(page.locator('#dd-message')).toBeHidden();expect(await scroll()).toEqual(position);
  const previous=state.backend.requests.filter(r=>r.includes('/data/revisions')).length;
  await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
  await expect.poll(()=>state.backend.requests.filter(r=>r.includes('/data/revisions')).length).toBe(previous+1);
@@ -1161,14 +1168,14 @@ test('returning from hidden maintenance checks publication immediately and refre
  await expect.poll(()=>state.backend.requests.filter(r=>r.includes('/dashboard-api/overview')).length).toBe(overview+1);
 });
 
-test('report years use Beijing May boundary and apply a reversed picker range only after the second choice',async({page})=>{
+test('report years use Beijing May boundary and apply a validated input range',async({page})=>{
  await detailsBackend(page,{v2:true});await openDetails(page);
  expect(await page.evaluate(()=>window.TrendReportYears.defaultYear(new Date('2026-04-30T15:59:59Z')))).toBe('2025');
  expect(await page.evaluate(()=>window.TrendReportYears.defaultYear(new Date('2026-04-30T16:00:00Z')))).toBe('2026');
  const requests=[];page.on('request',r=>{if(r.url().includes('/data/page?'))requests.push(new URL(r.url()));});
- await page.locator('.report-year-calendar').click();await page.locator('[data-report-year="2026"]').click();
+ await page.locator('[data-dq-pop=years]').click();await page.getByLabel('查询开始年度').fill('2026');await page.getByLabel('查询结束年度').fill('2025');await page.locator('[data-dq-range-apply]').click();await expect(page.locator('.dq-pop-error')).toContainText('开始年度');
  expect(requests).toHaveLength(0);
- await page.locator('[data-report-year="2025"]').click();
+ await page.getByLabel('查询开始年度').fill('2025');await page.getByLabel('查询结束年度').fill('2026');await page.locator('[data-dq-range-apply]').click();
  await expect(page.locator('#dd-year-start')).toHaveValue('2025');await expect(page.locator('#dd-year-end')).toHaveValue('2026');
  await expect.poll(()=>requests.length).toBe(1);expect(requests[0].searchParams.get('year_from')).toBe('2025');expect(requests[0].searchParams.get('year_to')).toBe('2026');
  await page.locator('[data-dd-sort=revenue]').click();await expect.poll(()=>requests.at(-1)?.searchParams.get('sort_dir')).toBe('desc');
@@ -1178,7 +1185,7 @@ test('report years use Beijing May boundary and apply a reversed picker range on
 test('annual maintenance shows candidate totals and independent profit with compact quality notes',async({page})=>{
  const state=await detailsBackend(page,{v2:true});
  Object.assign(state.data.models[0].annual_rows[0].maintenance,{last_year_dividend:1.5,cash_dividend_total:150000000,profit_value:-200000000,payout_ratio:null,quality:{per_share:[{plan_key:'final',period:'2025-12-31',reason:'方案待批准'}],cash_total:[{reason:'含待核实现金总额'}],profit:[],payout:[{reason:'归母净利润非正'}]}});
- await openDetails(page);await page.locator('[data-dd-tab=dividend]').click();await page.locator('.report-year-clear').click();await page.locator('[data-dd-view=years]').click();
+ await openDetails(page);await page.locator('[data-dd-tab=dividend]').click();await page.locator('[data-dq-pop=years]').click();await page.locator('[data-dq-range-clear]').click();await page.locator('[data-dd-view=years]').click();
  await expect(page.locator('#dd-table thead')).not.toContainText('股息率');
  const cells=page.locator('#dd-table tbody tr').first().locator('td');
  await expect(cells.nth(4)).toHaveText('1.5000');await expect(cells.nth(5)).toHaveText('1.50');await expect(cells.nth(6)).toHaveText('-2.00');
@@ -1231,7 +1238,7 @@ test('legacy daily-index payload exposes unknown coverage without inventing a hi
 
 test('annual detail uses one published value in KPI, chart and frozen table', async ({page}) => {
   const source = {title:'长江电力2025年报',url:'https://static.cninfo.com.cn/annual.pdf',report_period:'2025-12-31'};
-  const row = {revenue:{value:86241940222.2,sources:[source]},free_cashflow:{value:42074458711.12,sources:[source]},
+  const row = {capital_expenditure:{value:12345678900,sources:[source]},revenue:{value:86241940222.2,sources:[source]},free_cashflow:{value:42074458711.12,sources:[source]},
     dividend_per_share:{value:0.12345,sources:[source]}, payout_ratio:{value:null,reason:'全年分红方案或查全依据尚未齐备',sources:[]}};
   const annual = {schema_version:1,layout:'nonfinancial',latest_year:2025,years:[2024,2025,2023],
     rows:{2023:{},2024:{},2025:row},statistics:{},comparison:{}};
@@ -1244,7 +1251,7 @@ test('annual detail uses one published value in KPI, chart and frozen table', as
   await expect(pane).toBeVisible();
   await expect(page.locator('#pane-price')).toBeHidden();
   await expect(pane.locator('tbody th[scope="row"]')).toHaveText(['2023','2024','2025']);
-  await expect(pane.locator('.av-kpis')).toContainText('862.42');
+  await expect(pane.locator('.av-kpis')).toContainText('862.42');await expect(pane.locator('.av-kpis [data-av-cell=capital_expenditure]')).toContainText('123.46');await expect(pane.locator('.av-kpis')).toContainText('Capex');
   await expect(pane.locator('tbody tr').last()).toContainText('862.42');
   await expect(pane.locator('tbody tr').last()).toContainText('0.1235');
   await expect(pane.locator('tbody tr').nth(1)).toContainText('2024');
@@ -1312,11 +1319,14 @@ test('research detail link refresh restores stock and selected tab',async({page}
 });
 
 
-test('industry filters use published classification and follow the current stock',async({page})=>{
+test('industry filters carry their current results into the stock picker without a scope menu',async({page})=>{
   await mockBackend(page,{customAssets:[assets[0],{...assets[1],industry:'电力'},{...assets[1],symbol:'600036',name:'招商银行',industry:'银行'}]});await login(page);await page.locator('[data-research-nav]').click();
-  await page.locator('#stock-industry').selectOption('银行');await expect(page.locator('#stock-body tr')).toHaveCount(1);await expect(page.locator('#stock-body tr')).toContainText('招商银行');
-  await page.locator('#stock-industry').selectOption('');await page.locator('#stock-body tr').first().click();await page.locator('#picker-scope').selectOption('all');await page.locator('#next-detail').click();await page.locator('#picker-scope').selectOption('industry');
+  await selectIndustry(page,'银行');await expect(page.locator('#stock-body tr')).toHaveCount(1);await expect(page.locator('#stock-body tr')).toContainText('招商银行');
+  await page.locator('#stock-body tr').first().click();await expect(page.locator('#picker-scope')).toHaveCount(0);
   await expect(page.locator('.picker-row')).toHaveCount(1);await expect(page.locator('.picker-row')).toContainText('招商银行');await expect(page.locator('#prev-detail')).toBeDisabled();
+  await expect(page.locator('#next-detail')).toBeDisabled();
+  await page.locator('#stock-back').click();await selectIndustry(page,'');await page.locator('#stock-body tr').first().click();
+  await expect(page.locator('.picker-row')).toHaveCount(2);await page.locator('#next-detail').click();await expect(page.locator('#detail-title')).toContainText('招商银行');
 });
 
 test('research removes duplicate headings and freezes stock identity and tabs below the main header',async({page})=>{
@@ -1344,4 +1354,70 @@ test('research removes duplicate headings and freezes stock identity and tabs be
     await page.locator('[data-pane="quarter"]').click();await expect(page.locator('#pane-quarter')).toBeVisible();await page.locator('[data-pane="annual"]').click();
   }
   await page.evaluate(()=>scrollTo(0,0));await expect(page.locator('.stock-common')).toBeVisible();
+});
+
+test('market cap uses source CNY and exposes dated provenance without a mock fallback', async ({page}) => {
+  const observation = {value:756312609601.56,source:'eastmoney',raw_field:'TOTAL_MARKET_CAP',unit:'CNY',
+    trade_date:'2026-10-10',fetched_at:'2026-10-10T10:00:00Z'};
+  const state=await mockBackend(page,{customAssets:[assets[0],{...assets[1],market_cap:observation.value,
+    valuation:{market_cap:observation}}]});
+  await login(page);
+  await page.locator('[data-research-nav]').click();
+  await page.locator('#stock-body tr').click();
+  const card=page.locator('[popovertarget="stock-detail-market-cap"]');
+  await expect(card).toHaveText('7563.13');
+  await expect(card.locator('..')).toContainText('亿元');
+  await card.hover();
+  const panel=page.locator('#stock-detail-market-cap');
+  await expect(panel).toContainText('东方财富');
+  await expect(panel).toContainText('TOTAL_MARKET_CAP');
+  await expect(panel).toContainText('2026-10-10');
+  await expect(panel).toContainText('人民币元');
+  await expect(panel).toContainText('2026-10-10 18:00:00');
+  await page.keyboard.press('Escape');
+  // Same number with stale provenance cannot masquerade as the quote day's market cap.
+  state.customAssets[1].valuation.market_cap={...observation,trade_date:'2026-10-09',issue:'总市值尚未更新至行情日'};
+  await page.evaluate(()=>window.TrendDashboardRuntime.refresh());
+  await expect(card).toHaveText('—');
+  await card.hover();
+  await expect(panel).toContainText('总市值尚未更新至行情日');
+  await page.keyboard.press('Escape');
+  delete state.customAssets[1].market_cap;
+  delete state.customAssets[1].valuation;
+  await page.evaluate(()=>window.TrendDashboardRuntime.refresh());
+  await expect(card).toHaveText('—');
+  await expect(page.locator('[popovertarget="stock-detail-dividend"]')).toBeVisible();
+  expect(state.unexpected).toEqual([]);
+});
+
+async function selectQuery(page,name,value){
+ await page.locator('[data-dq-pop="'+name+'"]').click();
+ await page.locator('[data-dq-option="'+value+'"]').click();
+}
+async function selectIndustry(page,value){
+ await page.locator('[data-sq-pop="industry"]').click();
+ await page.locator('[data-sq-industry="'+value+'"]').click();
+}
+
+test('formal stock query preserves selection and sort on clear with responsive pills',async({page},testInfo)=>{
+ const state=await mockBackend(page,{customAssets:[assets[0],{...assets[1],industry:'电力'}, {...assets[1],symbol:'600036',name:'招商银行',industry:'银行'}]});await login(page);await page.locator('[data-research-nav]').click();
+ await expect(page.locator('.sq-query-card')).toBeVisible();
+ await selectIndustry(page,'银行');await expect(page.locator('#stock-body tr')).toHaveCount(1);
+ await page.locator('[data-sq-pop=advice]').click();await expect(page.locator('.sq-popup input[type=checkbox]')).not.toHaveCount(0);await page.keyboard.press('Escape');
+ await page.locator('#stock-search').fill('无匹配');await expect(page.locator('.sq-query-card .dq-hit')).toContainText('命中 0');
+ await page.locator('[data-sq-clear]').click();await expect(page.locator('#stock-search')).toHaveValue('');await expect(page.locator('#stock-body tr')).toHaveCount(2);
+ for(const width of [1440,390]){await page.setViewportSize({width,height:900});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await page.screenshot({path:testInfo.outputPath('股票查询_'+width+'.png')});}
+ expect(state.unexpected).toEqual([]);
+});
+test('formal data query covers ten views, single selection, clear and current-page CSV',async({page},testInfo)=>{
+ await detailsBackend(page,{v2:true});await openDetails(page);
+ for(const [tab,views] of Object.entries({financial:['period','year','quarter','metric'],dividend:['plans','years'],market:['daily','signals'],sources:['overview','records']})){
+  await page.locator('[data-dd-tab='+tab+']').click();
+  for(const view of views){await page.locator('[data-dd-view='+view+']').click();await expect(page.locator('.dq-results-head h2')).not.toBeEmpty();await expect(page.locator('#financial-prototype .dq-query-card')).toBeVisible();}
+ }
+ await page.locator('[data-dd-tab=financial]').click();await page.locator('[data-dd-view=period]').click();
+ await page.locator('[data-dq-pop=stock]').click();await page.locator('[data-dq-option]').first().click();
+ await page.locator('[data-dq-clear]').click();await expect(page.locator('#dd-year-start')).toHaveValue('');
+ const download=page.waitForEvent('download');await page.locator('[data-dq-export]').click();expect((await download).suggestedFilename()).toContain('本页.csv');
+ for(const width of [1440,390]){await page.setViewportSize({width,height:900});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await page.screenshot({path:testInfo.outputPath('数据查询_'+width+'.png')});}
 });

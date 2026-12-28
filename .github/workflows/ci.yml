@@ -37,6 +37,8 @@ jobs:
           node --check codex/dashboard_quarterly.js
           node --check codex/dashboard_annual.js
           node --check codex/dashboard_review.js
+          node --check codex/dashboard_data_query.js
+          node --check codex/dashboard_stock_query.js
 
   browser-and-edge:
     runs-on: ubuntu-latest

@@ -182,6 +182,10 @@ class V2CoreTest(unittest.TestCase):
                         rows.append({"allocation_type": "target_ratio", "category": category, "value": 100 / len(PORTFOLIO_CATEGORIES)})
                         rows.append({"allocation_type": "actual_amount", "category": category, "value": 100})
                     return rows
+                if table == "valuation_daily":
+                    return [{"trade_date":"2026-07-17", "valuation_type":"market_cap",
+                             "value":756312609601.56,"source":"eastmoney","methodology":"TOTAL_MARKET_CAP",
+                             "fetched_at":"2026-07-17T11:00:00Z"}]
                 return []
 
             def previous_trading_date(self, market, value):
@@ -211,6 +215,10 @@ class V2CoreTest(unittest.TestCase):
         self.assertEqual(len(version["payload"]["style_compass"]), 3)
         self.assertTrue(all(row["direction"] == "数据不足" for row in version["payload"]["style_compass"]))
         self.assertIn("SPX", format_dashboard_version_message(version))
+        stock = next(asset for asset in version["payload"]["assets"] if asset["asset_type"] == "股票")
+        self.assertEqual(stock["market_cap"], 756312609601.56)
+        self.assertEqual(stock["valuation"]["market_cap"]["unit"], "CNY")
+        self.assertEqual(stock["valuation"]["market_cap"]["trade_date"], stock["trade_date"])
 
     def test_dashboard_hides_stale_calculation_signals_until_rebuilt(self):
         class Store:

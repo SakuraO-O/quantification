@@ -1,0 +1,15 @@
+#stock-research.sq-redesign #stock-view>.sq-original[hidden]{display:none!important}
+#stock-research.sq-redesign .sq-query-card{margin-top:10px;margin-bottom:12px}
+#stock-research.sq-redesign .sq-search{position:relative;flex:0 1 245px;min-width:150px}
+#stock-research.sq-redesign #stock-search{width:100%;height:36px;padding:7px 10px;border:1px solid #d5dde5;border-radius:8px;background:white;color:#17212b;font-size:13px;line-height:20px;box-sizing:border-box}
+#stock-research.sq-redesign .sq-anomaly{white-space:nowrap;margin-left:4px}
+#stock-research.sq-redesign .dq-actions>button:disabled{opacity:.45;cursor:default}
+#stock-research.sq-redesign .sq-popup .sq-pop-title{display:flex;justify-content:space-between;padding:8px;font-weight:600;color:#17212b}
+#stock-research.sq-redesign .sq-pop-title span{font-size:11px;color:#8a97a3;font-weight:400}
+#stock-research.sq-redesign .sq-advice-options{display:grid;gap:3px;padding:3px 0}
+#stock-research.sq-redesign .sq-advice-options label{display:flex;gap:9px;align-items:center;min-height:34px;padding:5px 8px;border-radius:5px;font-size:12.5px;cursor:pointer}
+#stock-research.sq-redesign .sq-advice-options label:hover{background:#eef4ff}
+#stock-research.sq-redesign .sq-advice-options input{width:14px;height:14px;min-height:0;flex:0 0 14px;margin:0;padding:0;accent-color:#2563eb}
+#stock-research.sq-redesign .sq-popup footer button{min-height:30px}
+#stock-research.sq-redesign .sq-popup [data-sq-done]{background:#172b3a;border-color:#172b3a;color:white}
+@media(max-width:760px){#stock-research.sq-redesign .sq-search{flex:1 1 100%;min-width:0;order:1}#stock-research.sq-redesign .sq-anomaly{margin:0;order:2}#stock-research.sq-redesign .dq-filter-row>.dq-pill{flex:1 1 auto}#stock-research.sq-redesign .dq-actions{margin-left:auto;order:2}#stock-research.sq-redesign .dq-actions>button{font-size:12px;padding-inline:9px}}
