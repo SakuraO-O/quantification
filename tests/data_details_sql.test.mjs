@@ -351,3 +351,20 @@ test('a restated annual comparison requires an exact normalized reference and co
  assert.equal(stored.verification_status,'verified');
  assert.equal(stored.review_data.comparability_key,'same-statements');
 });
+
+test('worker RPC budgets retain function permissions and search paths without changing role timeouts',async t=>{
+ const migration='20261228030400_data_worker_rpc_budget.sql';
+ const db=await setup(t,migration);
+ const read=async()=> (await db.query("select oid,proname,proacl::text,proconfig from pg_proc where pronamespace='public'::regnamespace and proname in ('data_input_hash','data_detail_inputs_v2','data_store_result_v2') order by proname")).rows;
+ const before=await read();const timeout=(await db.query('show statement_timeout')).rows;
+ await db.exec(readFileSync('supabase/migrations/'+migration,'utf8'));
+ const after=await read();assert.equal(after.length,3);
+ for(let i=0;i<after.length;i++){
+  assert.equal(after[i].oid,before[i].oid);assert.equal(after[i].proacl,before[i].proacl);
+  assert(after[i].proconfig.includes('statement_timeout=15s'));
+  for(const setting of before[i].proconfig)assert(after[i].proconfig.includes(setting));
+ }
+ assert.deepEqual((await db.query('show statement_timeout')).rows,timeout);
+ const inputs=await rpc(db,'data_detail_inputs_v2',[sid]);assert(inputs.input_hash);assert(inputs.input_revisions);
+ await db.exec(readFileSync('supabase/migrations/'+migration,'utf8'));assert.deepEqual(await read(),after);
+});
