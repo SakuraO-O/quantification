@@ -11,7 +11,7 @@
     <div id="stock-detail-grid"><button id="stock-rail" aria-label="展开股票列表" aria-expanded="false">›<span>股票</span></button>
     <button id="stock-mask" aria-label="收起股票列表"></button>
     <aside id="stock-picker" aria-label="切换股票"><div class="picker-heading"><b>股票列表 <small id="picker-count"></small></b><button id="stock-collapse" aria-label="收起股票列表" aria-expanded="true">‹</button></div>
-    <div class="picker-body"><div class="picker-controls"><input id="picker-search" type="search" placeholder="搜索股票名称或代码" aria-label="搜索切股列表"><select id="picker-scope" aria-label="选股范围"><option value="all">全部股票</option><option value="industry">同行业股票</option><option value="filtered">当前筛选结果</option></select></div>
+    <div class="picker-body"><div class="picker-controls"><input id="picker-search" type="search" placeholder="搜索股票名称或代码" aria-label="搜索切股列表"></div>
     <div class="picker-head"><span>股票</span><span>收盘</span><span>股息率</span></div><div id="picker-rows"></div><div class="picker-foot">↑ ↓ 切换股票　Esc 收起</div></div></aside><div id="stock-detail-host"></div></div>`;
   research.after(page);
   const panel = document.createElement('section'); panel.className = 'stock-page-panel';
@@ -29,7 +29,7 @@
   const navButton = document.createElement('button'); navButton.dataset.researchNav = ''; navButton.textContent = '股票研究'; nav.children[0].after(navButton);
   nav.classList.add('research-navigation'); $('.topbar').after(nav);
   $('.tabs').hidden = true;
-  let current = false, routing = false, origin = '#dashboard', originScroll = 0, anchorIndustry = '';
+  let current = false, routing = false, origin = '#dashboard', originScroll = 0, pickerRange = 'all';
   let pointer = null;
   document.addEventListener('pointermove',event=>{pointer={x:event.clientX,y:event.clientY};},{passive:true});
   let pendingPosition = null, drawerOpener = null, observedCommon = null, compact = false;
@@ -56,9 +56,8 @@
   }
   collapse(collapsed);
   function indices() {
-    const scope = $('#picker-scope').value, query = $('#picker-search').value.trim().toLowerCase();
+    const scope = pickerRange, query = $('#picker-search').value.trim().toLowerCase();
     let list = scope === 'filtered' ? [...$('#stock-body').querySelectorAll('tr[data-index]')].map(row => Number(row.dataset.index)) : stocks.map((_,i) => i);
-    if (scope === 'industry') list = anchorIndustry ? list.filter(i => stocks[i].industry === anchorIndustry) : [];
     if (scope !== 'filtered' && stockSort.key) list.sort((i,j) => {
       const a = stocks[i][stockSort.key], b = stocks[j][stockSort.key];
       return a == null ? b == null ? 0 : 1 : b == null ? -1 : (a-b)*(stockSort.dir === 'asc' ? 1 : -1);
@@ -109,7 +108,7 @@
       pendingPosition = null; syncScroll();
     });
   }
-  window.StockResearch = {active: () => current, indices, capturePosition, restorePosition};
+  window.StockResearch = {active: () => current, indices, capturePosition, restorePosition, showPage};
   function setHash(hash) { if (location.hash !== hash) history.pushState(null,'',hash); }
   function navState(name) { nav.querySelectorAll('button').forEach(button => button.setAttribute('aria-current',(button === navButton ? name === 'research' : button.dataset.ddPage === name) ? 'page' : 'false')); }
   function leave() {
@@ -166,7 +165,7 @@
     const position = current ? capturePosition() : null;
     if (!current) {
       origin = location.hash.startsWith('#research/stock/') ? '#research' : location.hash || '#dashboard'; originScroll = scrollY;
-      anchorIndustry = asset.industry; $('#picker-scope').value = origin === '#research' ? 'filtered' : 'all';
+      pickerRange = origin === '#research' ? 'filtered' : 'all';
       if (indexDialog.open) indexDialog.close();
       indexDialog.remove(); indexDialog.id = 'index-detail-modal'; panel.id = 'detail-modal'; panel.innerHTML = detailShell; current = true;
       window.TrendDataNavigation?.show(false); main.hidden = true; research.hidden = true; page.hidden = false;
@@ -213,7 +212,6 @@
     const annual = $('#pane-annual');
     if (annual && !annual.querySelector('.annual-module-nav') && annual.querySelector('.av-card')) {
       const navigation = document.createElement('nav'); navigation.className = 'annual-module-nav'; navigation.setAttribute('aria-label','年度分析模块');
-      navigation.innerHTML = '<span class="module-guide">☷ 图表</span>';
       annual.querySelectorAll('.av-card').forEach((card,i) => {
         if (!card.querySelector('h4')) return;
         const key = moduleKey(card), button = document.createElement('button'); card.id = `stock-annual-module-${i}`;
@@ -264,7 +262,6 @@
   $('#stock-rail').onclick = () => narrow() ? toggleDrawer(true) : (collapse(false),revealCurrent());
   $('#stock-mask').onclick = () => toggleDrawer(false);
   $('#picker-search').oninput = picker;
-  $('#picker-scope').onchange = () => { if ($('#picker-scope').value === 'industry') anchorIndustry = stocks[detailIndex]?.industry || ''; picker(); };
   const modified = event => event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button > 0;
   document.addEventListener('click',event => {
     const pick = event.target.closest('[data-pick-stock]');
@@ -308,7 +305,7 @@
     const value = industry.value, isTemplate = stocks.some(asset => asset.industryIsTemplate);
     industry.innerHTML = `<option value="">${isTemplate?'全部行业模板':'全部行业'}</option>` + [...new Set(stocks.map(asset => asset.industry).filter(Boolean))].map(value => `<option>${escapeHtml(value)}</option>`).join('');
     industry.value = value; industry.setAttribute('aria-label',isTemplate?'行业模板筛选':'行业筛选');
-    $('#picker-scope option[value="industry"]').textContent = isTemplate ? '同行业模板股票' : '同行业股票'; links(); route();
+    links(); route();
   });
   window.addEventListener('trend-dashboard-signed-out',() => { leave(); research.hidden = true; });
   window.addEventListener('scroll',()=>{syncScroll();const canvas=panel.querySelector('#pane-price.active #price-chart');if(!current||!canvas||!pointer||document.elementFromPoint(pointer.x,pointer.y)!==canvas)$('#dashboard-chart-tooltip')?.remove();},{passive:true});

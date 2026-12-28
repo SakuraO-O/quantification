@@ -153,6 +153,7 @@
       day: unavailable ? null : returnPercent(asset.daily_return),
       pe: currentNumber(asset.pe),
       pb: currentNumber(asset.pb),
+      marketCap: currentNumber(asset.market_cap),
       valuation: asset.valuation || null,
       peHistory: asset.pe_history || null,
       pep: unavailable ? null : numberOr(asset.pe_percentile),
@@ -810,6 +811,20 @@
       : null;
     return detailDisclosure(key, label, num(asset[key]), rows, [issue]);
   }
+  function stockMarketCapCard(asset) {
+    const observation = asset.valuation?.market_cap;
+    const value = numberOr(asset.marketCap);
+    const quoteDate = asset.lastValidDate || asset.date;
+    const valid = value !== null && value > 0 && observation?.source === "eastmoney"
+      && observation?.raw_field === "TOTAL_MARKET_CAP" && observation?.unit === "CNY"
+      && observation?.trade_date === quoteDate;
+    const time = publicationTime(observation?.fetched_at, "");
+    const rows = [["来源", observation?.source === "eastmoney" ? "东方财富" : observation?.source || "未取得"],
+      ["原始字段", "TOTAL_MARKET_CAP"], ["数据日期", observation?.trade_date || "未取得"], ["入库单位", "人民币元"]];
+    if (time) rows.push(["取数时间（北京时间）", time]);
+    return detailDisclosure("market-cap", "最新总市值", valid ? (value / 1e8).toFixed(2) : "—", rows,
+      [valid ? null : observation?.issue || "缺少与行情日一致的有效总市值"], '<span class="detail-meta">亿元</span>');
+  }
   function stockDividendCard(asset) {
     const stages = [
       ["已实施", numberOr(asset.implementedDividend), asset.implementedDividendStatus],
@@ -891,7 +906,7 @@
     const yieldValue = numberOr(asset.yield);
     const missing = asset.dataStatus === "delayed" ? asset.dataIssue || "行情延迟" : "";
     const overview = [
-      detailMetric('最新总市值 <span tabindex="0" title="市值数据暂缺：当前数据来源未提供总市值" aria-label="市值数据暂缺，查看原因">ⓘ</span>', "—", "亿元"),
+      stockMarketCapCard(asset),
       stockValuationCard(asset, "pe", "PE（TTM）"),
       stockValuationCard(asset, "pb", "PB（MRQ）"),
       detailMetric("股息率", yieldValue === null ? "—" : yieldValue.toFixed(2)+"%", `<span class="detail-meta">${year}年度</span>`, asset.dividendYieldIssue || missing),

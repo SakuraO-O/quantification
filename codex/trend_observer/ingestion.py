@@ -206,7 +206,7 @@ class MarketSynchronizer:
             return record_run_item(SyncResult(asset["symbol"], key, "failed", message=str(exc)))
 
     def sync_stock_valuations(self, asset, *, now=None, force=False):
-        from .valuation_sources import STOCK_METHODS
+        from .valuation_sources import STOCK_METHODS, stock_value
         now = now or datetime.now(MARKET_TIMEZONE)
         sid = security_id(asset["symbol"], asset["market"])
         key = self.valuation_dataset_key(asset, "eastmoney")
@@ -228,7 +228,7 @@ class MarketSynchronizer:
                 raise ValueError("股票估值来源切换须先人工迁移，禁止混合口径")
             existing = {(str(row["trade_date"]), row["valuation_type"]): row for row in existing_rows}
             incomplete = [day for day in expected if any(
-                existing.get((day, kind), {}).get("value") is None
+                stock_value(kind, existing.get((day, kind), {}).get("value")) is None
                 or existing.get((day, kind), {}).get("methodology") != field
                 for kind, field in STOCK_METHODS.items())]
             overlap = expected[-2] if len(expected) > 1 else expected[0]
@@ -256,7 +256,9 @@ class MarketSynchronizer:
                     existing[(day, kind)] = row
             if rows:
                 self.store.save_valuation_rows(rows)
-            missing = {kind: [day for day in expected if existing.get((day, kind), {}).get("value") is None] for kind in STOCK_METHODS}
+            missing = {kind: [day for day in expected if stock_value(kind, existing.get((day, kind), {}).get("value")) is None
+                             or existing.get((day, kind), {}).get("methodology") != field]
+                       for kind, field in STOCK_METHODS.items()}
             partial = any(missing.values())
             message = "；".join(f"{STOCK_METHODS[kind]}缺{len(days)}日" for kind, days in missing.items() if days)
             if partial:

@@ -93,14 +93,18 @@ class DailyValuationTest(unittest.TestCase):
                 page=kwargs["params"]["pageNumber"]
                 return Response({"success":True,"result":{"pages":2,"data":[{
                     "SECURITY_CODE":"600900","TRADE_DATE":f"2026-12-{12-page:02d}",
-                    "PE_TTM":-2.345678 if page==1 else "--","PB_MRQ":0}]}})
+                    "PE_TTM":-2.345678 if page==1 else "--","PB_MRQ":0,
+                    "TOTAL_MARKET_CAP":756312609601.56 if page==1 else 0}]}})
         session=Session()
         batch=fetch_eastmoney_stock_valuations(session,{"symbol":"sh600900"},"2025-12-11","2026-12-11")
-        self.assertEqual(len(batch.observations),4)
+        self.assertEqual(len(batch.observations),6)
         self.assertEqual(len(session.calls),2)
         self.assertIn(-2.345678,[r["value"] for r in batch.observations])
         self.assertIn(None,[r["value"] for r in batch.observations])
         self.assertIn(0,[r["value"] for r in batch.observations])
+        caps = [r for r in batch.observations if r["valuation_type"] == "market_cap"]
+        self.assertEqual([r["value"] for r in caps], [None, 756312609601.56])
+        self.assertTrue(all(r["raw_field"] == "TOTAL_MARKET_CAP" for r in caps))
 
     def test_stock_exact_date_and_methods(self):
         rows=[{"trade_date":"2026-12-10","valuation_type":"pe","value":12,"source":"eastmoney","methodology":"PE_TTM"},
@@ -111,6 +115,21 @@ class DailyValuationTest(unittest.TestCase):
         self.assertEqual(result["pb"]["value"],-1.2)
         rows[1]["methodology"]="PB_LF"
         self.assertIsNone(stock_valuation_at(rows,"2026-12-11")["pb"]["value"])
+
+    def test_market_cap_requires_same_day_source_method_and_positive_cny_value(self):
+        row = {"trade_date":"2026-12-11", "valuation_type":"market_cap",
+               "value":756312609601.56,"source":"eastmoney","methodology":"TOTAL_MARKET_CAP",
+               "fetched_at":"2026-12-11T11:00:00Z"}
+        result = stock_valuation_at([row], "2026-12-11")["market_cap"]
+        self.assertEqual(result["value"], row["value"])
+        self.assertEqual(result["unit"], "CNY")
+        for change in [{"trade_date":"2026-12-10"}, {"trade_date":"2026-12-12"},
+                       {"source":"unknown"}, {"methodology":"NOTLIMITED_MARKETCAP_A"},
+                       *({"value":v} for v in [None, 0, -1, float("nan"), float("inf")])]:
+            with self.subTest(change=change):
+                cap = stock_valuation_at([row | change], "2026-12-11")["market_cap"]
+                self.assertIsNone(cap["value"])
+                self.assertTrue(cap["issue"])
 
 
 class StockStore:
@@ -141,7 +160,7 @@ class StockIngestionTest(unittest.TestCase):
         prices=[{"trade_date":d.date().isoformat(),"close":20} for d in pd.bdate_range("2025-12-11","2026-12-11")]
         store=StockStore(prices)
         observations=[{"trade_date":p["trade_date"],"valuation_type":k,"raw_field":field,"value":10 if k=="pe" else 2,"issue":None}
-            for p in prices for k,field in (("pe","PE_TTM"),("pb","PB_MRQ"))]
+            for p in prices for k,field in (("pe","PE_TTM"),("pb","PB_MRQ"),("market_cap","TOTAL_MARKET_CAP"))]
         missing=next(row for row in observations if row["valuation_type"]=="pb")
         missing.update(value=None,issue="PB缺失")
         starts=[]
@@ -163,6 +182,30 @@ class StockIngestionTest(unittest.TestCase):
             self.assertEqual(repeated.rows_changed,0)
             self.assertEqual(starts[2],prices[-2]["trade_date"])
             self.assertEqual(store.watermark["database_latest_date"],"2026-12-11")
+
+    def test_existing_pe_pb_watermark_does_not_skip_missing_market_cap_backfill(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from codex.trend_observer.ingestion import MarketSynchronizer
+        from codex.trend_observer.valuation_sources import ValuationBatch
+        prices=[{"trade_date":d,"close":20} for d in ["2025-12-11","2026-12-10","2026-12-11"]]
+        store=StockStore(prices)
+        for p in prices:
+            for kind, field in (("pe","PE_TTM"),("pb","PB_MRQ")):
+                store.rows[p["trade_date"],kind]={"trade_date":p["trade_date"],"valuation_type":kind,
+                    "source":"eastmoney","methodology":field,"value":10,"issue":None}
+        store.watermark={"database_latest_date":"2026-12-11","status":"normal"}
+        observations=[{"trade_date":p["trade_date"],"valuation_type":kind,"raw_field":field,
+                       "value":100000000 if kind=="market_cap" else 10,"issue":None}
+            for p in prices for kind,field in (("pe","PE_TTM"),("pb","PB_MRQ"),("market_cap","TOTAL_MARKET_CAP"))]
+        with patch("codex.trend_observer.ingestion.fetch_valuation_batch",return_value=
+                   ValuationBatch("eastmoney","https://datacenter-web.eastmoney.com","test",observations)) as fetch:
+            result=MarketSynchronizer(store).sync_stock_valuations({"symbol":"sh600900","market":"CN","asset_type":"股票"},
+                now=datetime(2026,12,13,12,tzinfo=ZoneInfo("Asia/Shanghai")))
+        self.assertEqual(fetch.call_args.kwargs["start_date"],"2025-12-11")
+        self.assertEqual(result.status,"succeeded")
+        self.assertEqual(result.rows_changed,3)
+        self.assertEqual(len(store.rows),9)
 
 
 class ValuationUpgradeTest(unittest.TestCase):

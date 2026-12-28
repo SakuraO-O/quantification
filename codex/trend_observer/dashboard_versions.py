@@ -307,6 +307,7 @@ class DashboardPublisher:
                 record["valuation"] = stock_valuation_at(valuation_rows, signal["trade_date"])
                 record["pe"] = record["valuation"]["pe"]["value"]
                 record["pb"] = record["valuation"]["pb"]["value"]
+                record["market_cap"] = record["valuation"]["market_cap"]["value"]
                 dividends = self._dividend_events(asset["security_id"])
                 # Review edits must not reuse an assessment computed before the
                 # fact change. Reuse the existing Python calculation at publish.

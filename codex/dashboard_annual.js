@@ -57,11 +57,11 @@
     const pair = (...charts) => `<div class="av-chart-pair">${charts.join("")}</div>`;
     const card = (title, content, wide = false, controls = "") =>
       `<article class="av-card${wide ? " av-card-wide" : ""}"><header><h4>${title}</h4>${controls}</header>${content}</article>`;
-    const kpiKeys = ["revenue", "net_profit", "roe", ...(bank ? ["core_tier1_capital_ratio"] : nonfinancial ? ["free_cashflow"] : [])];
+    const kpiKeys = ["revenue", "net_profit", "roe", ...(bank ? ["core_tier1_capital_ratio"] : nonfinancial ? ["free_cashflow", "capital_expenditure"] : [])];
     const kpis = kpiKeys.map(key => {
       const pct = key === "roe" || key === "core_tier1_capital_ratio";
       const change = pct ? comparison[key] : current[key + "_yoy"];
-      const label = key === "free_cashflow" ? `<span tabindex="0" title="${tipText}">${fields[key][0]}</span>` : fields[key][0];
+      const label = key === "capital_expenditure" ? `<span title="资本开支：购建固定资产、无形资产和其他长期资产支付的现金">Capex</span>` : key === "free_cashflow" ? `<span tabindex="0" title="${tipText}">${fields[key][0]}</span>` : fields[key][0];
       return `<div><div class="av-kpi-label">${label}<small>${latest} 年</small></div><div class="av-kpi-value"><strong>${cell(current[key], key, latest)}</strong>
         <small>${fields[key][1]}</small>${change ? `<span class="av-kpi-change ${negative(change.value)} ${change.value>0?"pos":""}">${pct?"较上年":"同比"} ${sign(change.value)}${format(change.value, "%")}${Number.isFinite(change.value) ? pct ? "个百分点" : "%" : ""}</span>` : ""}</div></div>`;
     }).join("");
