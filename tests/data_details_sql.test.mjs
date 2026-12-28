@@ -368,3 +368,12 @@ test('worker RPC budgets retain function permissions and search paths without ch
  const inputs=await rpc(db,'data_detail_inputs_v2',[sid]);assert(inputs.input_hash);assert(inputs.input_revisions);
  await db.exec(readFileSync('supabase/migrations/'+migration,'utf8'));assert.deepEqual(await read(),after);
 });
+
+test('historical worker RPCs keep a bounded window while normal SQL retains its session setting',async t=>{
+ const db=await setup(t);
+ const config=(await db.query("select proname,proconfig from pg_proc where proname in ('data_input_hash','data_detail_inputs_v2','data_store_result_v2')")).rows;
+ assert.equal(config.length,3);for(const row of config)assert(row.proconfig.includes('statement_timeout=30s'));
+ const before=(await db.query('show statement_timeout')).rows;
+ assert(await rpc(db,'data_input_hash',[sid]));
+ assert.deepEqual((await db.query('show statement_timeout')).rows,before);
+});
