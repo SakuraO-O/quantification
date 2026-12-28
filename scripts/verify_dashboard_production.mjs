@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {createHash} from 'node:crypto';
 import {chromium, expect} from '@playwright/test';
+import {waitForDataRead} from './data_read_acceptance.mjs';
 
 const sandbox = {window:{}};
 vm.runInNewContext(readFileSync('codex/dashboard_config.js','utf8'), sandbox);
@@ -337,16 +338,16 @@ try {
   }
   let cacheAcceptance=null;
   if(config.dataCacheEnabled){
-    await page.locator('[data-dd-tab="financial"]').click();await expect(page.locator('#dd-message')).toBeHidden();
-    await page.locator('[data-dd-view="quarter"]').click();await expect(page.locator('#dd-message')).toBeHidden();
-    await page.locator('[data-dd-view="quarter"]').click();await expect(page.locator('#dd-message')).toBeHidden();
-    cacheAcceptance=await page.evaluate(()=>window.__trendDataPerformance.at(-1));
+    await waitForDataRead(page,()=>page.locator('[data-dd-tab="financial"]').click());
+    await waitForDataRead(page,()=>page.locator('[data-dd-view="quarter"]').click());
+    cacheAcceptance=await waitForDataRead(page,()=>page.locator('[data-dd-view="quarter"]').click());
+    assert.equal(cacheAcceptance.tab,'financial');assert.equal(cacheAcceptance.view,'quarter');
     assert.equal(cacheAcceptance.cache,true,'Repeated unchanged quarter page did not use the session cache');
     assert(cacheAcceptance.visible_ms<100,'Cached page render exceeded 100ms');
     await page.route('**/quarterly-review/data/revisions*',route=>route.abort('failed'));
     await page.locator('[data-dd-view="quarter"]').click();await expect(page.locator('#dd-message')).toContainText('当前状态暂未知');
     await page.unroute('**/quarterly-review/data/revisions*');
-    await page.locator('[data-dd-view="quarter"]').click();await expect(page.locator('#dd-message')).toBeHidden();
+    await waitForDataRead(page,()=>page.locator('[data-dd-view="quarter"]').click());await expect(page.locator('#dd-message')).toBeHidden();
   }
   await page.locator('[data-dd-page="dashboard"]').click();
   assert.deepEqual(errors, []);

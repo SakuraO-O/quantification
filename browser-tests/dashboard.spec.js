@@ -1109,10 +1109,12 @@ test('v2 cached pages confirm versions silently, avoid unchanged reads and still
  const state=await detailsBackend(page,{v2:true});await openDetails(page);await page.locator('[data-dd-view=metric]').click();await expect(page.locator('#dd-table tbody tr')).toHaveCount(12);
  const count=state.backend.requests.length;let release;const gate=new Promise(resolve=>{release=resolve;});
  await page.route('**/quarterly-review/data/revisions',async route=>{await gate;return route.fallback();});
- await page.locator('[data-dd-view=period]').click();await expect(page.locator('#dd-table tbody tr')).toHaveCount(2);await expect(page.locator('#dd-message')).toBeHidden();
+ const {waitForDataRead}=await import('../scripts/data_read_acceptance.mjs');let completed=false;
+ const confirmation=waitForDataRead(page,()=>page.locator('[data-dd-view=period]').click()).then(metric=>{completed=true;return metric;});
+ await expect(page.locator('#dd-table tbody tr')).toHaveCount(2);await expect(page.locator('#dd-message')).toBeHidden();expect(completed).toBe(false);
  expect(state.backend.requests.slice(count).some(r=>r.includes('/data/page'))).toBe(false);
- release();await expect.poll(()=>page.evaluate(()=>window.__trendDataPerformance.at(-1)?.cache)).toBe(true);await expect(page.locator('#dd-message')).toBeHidden();
- const metric=await page.evaluate(()=>window.__trendDataPerformance.at(-1));expect(metric.cache).toBe(true);expect(metric.visible_ms).toBeLessThan(100);
+ release();const metric=await confirmation;await expect(page.locator('#dd-message')).toBeHidden();
+ expect(metric.tab).toBe('financial');expect(metric.view).toBe('period');expect(metric.cache).toBe(true);expect(metric.visible_ms).toBeLessThan(100);
  expect(state.backend.requests.filter(r=>r.includes('/data/options'))).toHaveLength(1);
  const pageReads=state.backend.requests.filter(r=>r.includes('/data/page')).length;
  await page.route('**/quarterly-review/data/revisions',route=>json(route,{error:'unavailable'},500));
