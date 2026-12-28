@@ -377,3 +377,15 @@ test('historical worker RPCs keep a bounded window while normal SQL retains its 
  assert(await rpc(db,'data_input_hash',[sid]));
  assert.deepEqual((await db.query('show statement_timeout')).rows,before);
 });
+
+test('backend role budget leaves frontend roles and function ACLs unchanged',async t=>{
+ const name='20261228033210_service_rpc_budget.sql';const db=await setup(t,name);
+ const roles=()=>db.query("select rolname,rolconfig from pg_roles where rolname in ('anon','authenticated') order by rolname");
+ const before=(await roles()).rows;
+ const acl=(await db.query("select oid,proacl::text from pg_proc where pronamespace='public'::regnamespace order by oid")).rows;
+ await db.exec(readFileSync('supabase/migrations/'+name,'utf8'));
+ assert((await db.query("select rolconfig from pg_roles where rolname='service_role'")).rows[0].rolconfig.includes('statement_timeout=45s'));
+ assert.deepEqual((await roles()).rows,before);
+ assert.deepEqual((await db.query("select oid,proacl::text from pg_proc where pronamespace='public'::regnamespace order by oid")).rows,acl);
+ await db.exec(readFileSync('supabase/migrations/'+name,'utf8'));
+});
