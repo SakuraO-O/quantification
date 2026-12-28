@@ -353,7 +353,7 @@ test('a restated annual comparison requires an exact normalized reference and co
 });
 
 test('worker RPC budgets retain function permissions and search paths without changing role timeouts',async t=>{
- const migration='20261228030400_data_worker_rpc_budget.sql';
+ const migration='20261228030719_data_worker_rpc_budget.sql';
  const db=await setup(t,migration);
  const read=async()=> (await db.query("select oid,proname,proacl::text,proconfig from pg_proc where pronamespace='public'::regnamespace and proname in ('data_input_hash','data_detail_inputs_v2','data_store_result_v2') order by proname")).rows;
  const before=await read();const timeout=(await db.query('show statement_timeout')).rows;
