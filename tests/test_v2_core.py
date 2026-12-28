@@ -39,6 +39,24 @@ class V2CoreTest(unittest.TestCase):
         currencies = {row["market"]: row["currency"] for row in security_rows()}
         self.assertEqual(currencies, {"CN": "CNY", "HK": "HKD", "US": "USD"})
 
+    def test_rpc_read_timeout_has_room_for_worker_budget_and_never_replays_a_write(self):
+        import requests
+        from unittest.mock import Mock
+        from codex.trend_observer.supabase_store import SupabaseSettings, SupabaseStore
+        session = Mock()
+        session.request.side_effect = requests.ReadTimeout("unknown outcome")
+        store = SupabaseStore(SupabaseSettings("https://example.supabase.co", "sb_secret_example"), session=session)
+        with self.assertRaises(requests.ReadTimeout):
+            store.rpc("begin_dashboard_publication")
+        self.assertEqual(session.request.call_count, 1)
+        self.assertEqual(session.request.call_args.kwargs["timeout"], (5, 60))
+        session.reset_mock()
+        custom = SupabaseStore(store.settings, session=session, timeout=(2, 7))
+        with self.assertRaises(requests.ReadTimeout):
+            custom.rpc("begin_dashboard_publication")
+        self.assertEqual(session.request.call_count, 1)
+        self.assertEqual(session.request.call_args.kwargs["timeout"], (2, 7))
+
     def test_index_investment_advice_respects_valuation_cap(self):
         self.assertEqual(
             determine_index_investment_advice({"long_trend": "长期上升", "mid_trend": "中期上升", "pe_percentile": 20}),

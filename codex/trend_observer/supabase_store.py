@@ -59,7 +59,7 @@ class SupabaseSettings:
 class SupabaseStore:
     """Repository for the V2 facts, watermarks and published dashboard versions."""
 
-    def __init__(self, settings: SupabaseSettings, session: requests.Session | None = None, timeout: tuple[int, int] = (5, 20)):
+    def __init__(self, settings: SupabaseSettings, session: requests.Session | None = None, timeout: tuple[int, int] = (5, 60)):
         self.settings = settings
         self.session = session or requests.Session()
         self.timeout = timeout
