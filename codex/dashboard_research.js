@@ -142,7 +142,8 @@
     head.querySelector('.modal-title')?.remove();
     $('#prev-detail').textContent = '‹ 上一只'; $('#next-detail').textContent = '下一只 ›';
     $('#prev-detail').onclick = () => navigateDetail(-1); $('#next-detail').onclick = () => navigateDetail(1);
-    const switcher=document.createElement('div'); switcher.className='stock-switch'; switcher.append($('#prev-detail'),$('#next-detail')); head.querySelector('.modal-actions').append(switcher);
+    const switcher=document.createElement('div'); switcher.className='stock-switch'; switcher.append($('#prev-detail'),$('#next-detail')); const actions = head.querySelector('.modal-actions'); actions.insertBefore(switcher, actions.querySelector('[data-local-compare]'));
+    actions.querySelectorAll('.stock-switch:empty').forEach(node => node.remove());
     head.querySelector('[data-close]')?.setAttribute('hidden','');
     const header = document.createElement('header'); header.id = 'stock-page-header';
     header.append(head,panel.querySelector('.detail-fixed')); panel.prepend(header);

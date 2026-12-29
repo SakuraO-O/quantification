@@ -180,6 +180,7 @@ async function mockBackend(page, options = {}) {
     if (url.pathname === '/auth/v1/logout') return json(route, {});
     if (url.pathname === '/functions/v1/dashboard-api/compare' && state.compareHandler) return state.compareHandler(route,url);
     if (url.pathname === '/functions/v1/dashboard-api/overview') {
+      if (state.overviewGate) await state.overviewGate;
       if (state.overviewNetworkError) return route.abort('failed');
       if (state.overviewStatus) return json(route, { error: 'dashboard_not_ready' }, state.overviewStatus);
       return json(route, {
@@ -198,6 +199,7 @@ async function mockBackend(page, options = {}) {
       return json(route,{review:state.reviewSummary,version:'local-fixed-version-1',generated_at:'2026-10-10T10:00:00Z',runtime:state.runtime || null,publication:state.publication || {label:'数据正常',tone:'good',markets:[],details:[]}});
     }
     if (url.pathname.startsWith('/functions/v1/dashboard-api/asset/')) {
+      if (state.fundamentalsHandler && url.searchParams.get('section') === 'fundamentals' && url.searchParams.get('view') !== 'published') return state.fundamentalsHandler(route,url);
       if (state.historyHandler && url.searchParams.get('section') === 'history') return state.historyHandler(route, url);
       if (state.holdDetails && url.searchParams.get("section") !== "fundamentals") await new Promise(resolve => state.detailGates.push(resolve));
       const symbol = decodeURIComponent(url.pathname.split('/').pop());
@@ -371,7 +373,7 @@ test('shows login rejection and API failure without claiming published data', as
   state.badLogin = false;
   state.overviewStatus = 503;
   await page.locator('#auth-submit').click();
-  await expect(page.locator('#dashboard-source')).toContainText('API 不可用，已回退 Mock');
+  await expect(page.locator('#dashboard-source')).toContainText('最新数据加载失败');
   expect(state.writes).toEqual([]);
   expect(state.unexpected).toEqual([]);
 });
@@ -387,7 +389,7 @@ test('shows missing catalogue as an error instead of a valid version', async ({ 
 test('shows network failure without switching to a published source', async ({ page }) => {
   const state = await mockBackend(page, { overviewNetworkError: true });
   await login(page);
-  await expect(page.locator('#dashboard-source')).toContainText('API 不可用，已回退 Mock');
+  await expect(page.locator('#dashboard-source')).toContainText('最新数据加载失败');
   await expect(page.locator('#dashboard-source')).toHaveClass(/error/);
   expect(state.writes).toEqual([]);
   expect(state.unexpected).toEqual([]);
@@ -1436,7 +1438,18 @@ test('formal data query covers ten views, single selection, clear and current-pa
  await expect(page.locator('.nc-matrix')).toContainText('10.00');await expect.poll(()=>page.evaluate(()=>window.__trendComparisonPerformance.length)).toBeGreaterThan(0);
  const before=state.requests.filter(p=>p.includes('/dashboard-api/compare')).length;state.reviewSummary={revision:99,invalidations:[]};await page.evaluate(()=>window.dispatchEvent(new Event('trend-dashboard-main-visible')));await expect.poll(()=>state.requests.filter(p=>p.includes('/dashboard-api/compare')).length).toBeGreaterThan(before);
  await page.locator('[data-view="table"]').click();await expect(page.locator('.nc-data')).toContainText('146.41');
- await expect(page).toHaveURL(/view=table/);expect(state.writes).toHaveLength(0);expect(errors).toEqual([]);
+ await expect(page).toHaveURL(/view=table/);
+ await expect(page.locator('[data-action=share]')).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'分享',exact:true})).toHaveCount(0);
+ await page.locator('.nc-menu summary').click();await page.locator('[data-action=save]').click();
+ const saveDialog=page.getByRole('dialog',{name:'保存组合'});
+ await saveDialog.getByRole('textbox',{name:'组合名称'}).fill('测试组合');
+ await page.evaluate(()=>{Storage.prototype.setItem=()=>{throw new DOMException('Storage blocked','QuotaExceededError');};});
+ await saveDialog.getByRole('button',{name:'确定',exact:true}).click();
+ await expect(saveDialog).toContainText('浏览器未允许保存，请检查存储设置后重试。');
+ await expect(saveDialog).not.toContainText('分享');
+ await expect(saveDialog.getByRole('textbox',{name:'组合名称'})).toHaveValue('测试组合');
+ expect(state.writes).toHaveLength(0);expect(errors).toEqual([]);
  });
 test('six-stock comparison on mobile keeps all columns and rejects seventh selection',async({page})=>{
  await page.setViewportSize({width:390,height:844});
@@ -1456,4 +1469,91 @@ test('rapid stock visits discard detail reads before dispatch',async({page})=>{
  const state=await mockBackend(page);await login(page);await expect(page.locator('#dashboard-publication-status')).toBeVisible();
  await page.evaluate(()=>{for(let i=0;i<14;i++){openDetail('stock',0);document.querySelector('#stock-back').click();}});
  await page.waitForTimeout(300);expect(state.requests.filter(r=>r.includes('/dashboard-api/asset/'))).toHaveLength(0);await expect(page.locator('#stock-detail-page')).toBeHidden();
+});
+
+
+test('login waits for live overview with all three entries and no sample fallback',async({page})=>{
+  let release;const overviewGate=new Promise(resolve=>{release=resolve;});
+  const state=await mockBackend(page,{overviewGate});await login(page);
+  await expect(page.locator('#auth-gate')).toBeHidden();
+  await expect(page.locator('.dd-navigation')).toHaveText('投资看板股票研究数据明细');
+  await expect(page.locator('.dd-navigation')).toBeVisible();
+  await expect(page.locator('#dashboard-loading')).toContainText('正在加载最新数据');
+  await expect(page.locator('main').first()).toBeHidden();
+  expect(await page.locator('body').innerText()).not.toMatch(/2026-07-09|2026-07-10|Mock/);
+  state.overviewStatus=503;release();
+  await expect(page.locator('#dashboard-loading')).toContainText('最新数据加载失败');
+  await expect(page.locator('main').first()).toBeHidden();
+  state.overviewStatus=null;await page.locator('#dashboard-loading button').click();
+  await expect(page.locator('#dashboard-loading')).toBeHidden();
+  await expect(page.locator('#index-body tr')).toHaveCount(1);
+  await page.locator('[data-research-nav]').click();await expect(page.locator('#stock-body tr')).toHaveCount(1);
+  expect(state.unexpected).toEqual([]);
+});
+
+test('annual published data does not wait for source queries and source failure preserves annual',async({page})=>{
+  let release;const sourceGate=new Promise(resolve=>{release=resolve;});let sourceReads=0;
+  const annual={schema_version:1,layout:'nonfinancial',latest_year:2025,years:[2025],rows:{2025:{revenue:{value:12300000000,sources:[]}}},statistics:{},comparison:{}};
+  const state=await mockBackend(page,{annualBySymbol:{600900:annual},fundamentalsHandler:async(route)=>{sourceReads++;await sourceGate;return json(route,{error:'source_unavailable'},503);}});
+  const published=[];page.on('request',r=>{if(r.url().includes('view=published'))published.push(r.url());});
+  await login(page);await page.locator('[data-research-nav]').click();await page.locator('#stock-body tr').click();
+  await expect(page.locator('#pane-annual .av-kpis')).toContainText('123.00');expect(sourceReads).toBe(0);expect(published).toHaveLength(1);
+  await page.locator('[data-pane=source]').click();await expect.poll(()=>sourceReads).toBe(1);
+  await expect(page.locator('#pane-source')).toContainText('正在加载');
+  await page.locator('[data-pane=annual]').click();await expect(page.locator('#pane-annual .av-kpis')).toContainText('123.00');
+  release();await expect(page.locator('#pane-source [data-detail-retry=fundamentals]')).toHaveCount(1);
+  await expect(page.locator('#pane-annual .av-kpis')).toContainText('123.00');
+  await page.locator('#stock-back').click();await page.locator('#stock-body tr').click();await expect(page.locator('#pane-annual .av-kpis')).toContainText('123.00');expect(published).toHaveLength(1);
+  expect(state.unexpected).toEqual([]);
+});
+
+test('comparison action stays after stock navigation across repeated switches',async({page})=>{
+  await page.setViewportSize({width:1440,height:1000});
+  await mockBackend(page,{customAssets:[assets[0],{...assets[1],industry:'电力'},{...assets[1],symbol:'600001',name:'测试电力',industry:'电力'}]});
+  await login(page);await page.locator('[data-research-nav]').click();await page.locator('#stock-body tr').first().click();
+  const action=page.locator('[data-local-compare]');await expect(action).toBeVisible();
+  const initial=await action.boundingBox();
+  for(const selector of ['#next-detail','#prev-detail','#next-detail']){
+    await page.locator(selector).click();await expect(action).toBeVisible();
+    const box=await action.boundingBox();expect(Math.abs(box.x-initial.x)).toBeLessThan(2);expect(Math.abs(box.y-initial.y)).toBeLessThan(2);
+    expect(await page.locator('#stock-page-header .modal-actions').evaluate(n=>[...n.children].filter(c=>c.matches('.stock-switch,[data-local-compare]')).map(c=>c.matches('.stock-switch')?'switch':'compare'))).toEqual(['switch','compare']);
+    await expect(page.locator('.stock-switch')).toHaveCount(1);await expect(action).toHaveCount(1);
+  }
+});
+
+
+test('comparison picker freezes opening order through selection, limits and search',async({page})=>{
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  const fs=require('node:fs');const {compare}=await import('data:text/javascript;base64,'+fs.readFileSync('supabase/functions/dashboard-api/compare.js').toString('base64'));
+  const companies=[['600036','招商银行','银行'],['600900','长江电力','电力'],['600795','国电电力','电力'],['600941','中国移动','通信'],['601088','中国神华','煤炭'],['000333','美的集团','家电'],['000651','格力电器','家电']].map(([symbol,name,industry])=>({...assets[1],symbol:'sh'+symbol,name,industry,comparison_industry:{name:industry}}));
+  const state=await mockBackend(page,{customAssets:[assets[0],...companies],compareHandler:(route,url)=>json(route,{version:'local-fixed-version-1',...compare(url.searchParams.get('symbols').split(',').map(s=>companies.find(a=>a.symbol===s)),url.searchParams)})});
+  await login(page);await expect(page.locator('#dashboard-loading')).toBeHidden();
+  await page.evaluate(()=>{location.hash='#research/compare?codes=600900';});
+  await page.locator('.nc-bar [data-action=add]').click();
+  const dialog=page.getByRole('dialog',{name:'选择对比股票'}),rows=dialog.locator('[data-picker-code]');
+  const codes=()=>rows.evaluateAll(nodes=>nodes.map(n=>n.dataset.pickerCode));
+  const initial=['600900','600795','600036','600941','601088','000333','000651'];
+  expect(await codes()).toEqual(initial);
+  for(const code of ['600036','600900','600036']){
+    await dialog.locator('[data-picker-code="'+code+'"]').click();expect(await codes()).toEqual(initial);
+  }
+  for(const code of initial.slice(0,6))await dialog.locator('[data-picker-code="'+code+'"]').click();
+  await expect(dialog.locator('[data-picker-code="000651"]')).toBeDisabled();
+  expect(await codes()).toEqual(initial);
+  await dialog.getByRole('textbox',{name:'搜索股票'}).fill('银行');expect(await codes()).toEqual(['600036']);
+  await dialog.getByRole('textbox',{name:'搜索股票'}).fill('');expect(await codes()).toEqual(initial);
+  await dialog.locator('[data-picker-code="600900"]').click();
+  await expect(dialog.locator('[data-picker-code="000651"]')).toBeEnabled();expect(await codes()).toEqual(initial);
+  await dialog.getByRole('button',{name:'关闭',exact:true}).click();
+  await expect(page.locator('.nc-chips [data-open-stock]')).toHaveText(['长江电力']);
+  await page.locator('[data-remove="600900"]').click();
+  await page.locator('.nc-bar [data-action=add]').click();
+  expect(await codes()).toEqual(companies.map(a=>a.symbol.slice(2)));
+  await dialog.locator('[data-picker-code="600900"]').click();
+  await dialog.locator('[data-picker-code="600036"]').click();
+  expect(await codes()).toEqual(companies.map(a=>a.symbol.slice(2)));
+  await dialog.getByRole('button',{name:'确定',exact:true}).click();
+  await expect(dialog).toBeHidden();await expect(page.locator('.nc-chips [data-open-stock]')).toHaveText(['长江电力','招商银行']);
+  await expect(page.locator('.nc-matrix')).toBeVisible();
+  expect(errors).toEqual([]);expect(state.unexpected).toEqual([]);
 });

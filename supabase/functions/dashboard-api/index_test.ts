@@ -238,6 +238,20 @@ Deno.test("temporary auth service failure preserves the session and returns unav
  reset();authUnavailable=true;const response=await handler(request('fundamentals'));assertEquals(response.status,503);assertEquals((await response.json()).error,'auth_unavailable');assertEquals(calls.filter(u=>u.pathname.startsWith('/rest/')).length,0);
 });
 
+Deno.test('published fundamentals reuse one reviewed snapshot read without live source queries',async()=>{
+ reset();Deno.env.set('DASHBOARD_READ_MODE','v2');marketDate=null;historyFailure=true;
+ assetExtra={annual:{schema_version:1,years:[2025],rows:{2025:{revenue:{value:123,review_dependencies:['fact:1'],review_values:['value']}}}},fundamental_assessment:{fundamental_status:'稳健'}};
+ try {
+   const response=await handler(request('fundamentals&view=published'));
+   assertEquals(response.status,200);assertEquals(response.headers.get('X-Query-Count'),'1');
+   const body=await response.json();assertEquals(body.annual,assetExtra.annual);assertEquals(body.quarterly,{years:[2026]});
+   assertEquals(body.asset.annual,undefined);assertEquals(body.fundamental_assessment,assetExtra.fundamental_assessment);
+   assertEquals(calls.filter(u=>u.pathname.startsWith('/rest/')).map(u=>u.pathname),['/rest/v1/rpc/dashboard_read_packet']);
+   calls=[];const legacy=await handler(request('fundamentals'));assertEquals(legacy.status,200);assertEquals(legacy.headers.get('X-Query-Count'),'7');await legacy.body?.cancel();
+   assert(calls.some(u=>u.pathname==='/rest/v1/source_documents'));
+ } finally {Deno.env.set('DASHBOARD_READ_MODE','v1');}
+});
+
 Deno.test("restore process test boundaries", () => {
   globalThis.fetch = originalFetch;
   envNames.forEach((name, i) => originalEnv[i] === undefined ? Deno.env.delete(name) : Deno.env.set(name, originalEnv[i]!));

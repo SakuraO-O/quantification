@@ -77,7 +77,7 @@ window.TrendReportYears=(()=>{
   }
   function resetCache(){epoch++;pageCache.clear();navigationCache.clear();scrollPositions.clear();state.renderedKey=null;state.lastPage=null;loadController?.abort();detailController?.abort();inFlight.clear();}
   const main = document.querySelector('main');
-  const nav = document.createElement('nav'); nav.className='dd-navigation';nav.hidden=true;
+  const nav = document.createElement('nav'); nav.className='dd-navigation';nav.hidden=false;
   nav.setAttribute('aria-label','主导航');
   nav.innerHTML='<button data-dd-page="dashboard" aria-current="page">投资看板</button><button data-dd-page="data">数据明细</button>';
   document.querySelector('.topmeta')?.prepend(nav);
