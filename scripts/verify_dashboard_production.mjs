@@ -275,12 +275,10 @@ try {
   }
   assert(overview.review && Number.isInteger(overview.review.pending_facts), 'Live review summary missing');
   const bundleStarted=Date.now();
-  const bundleResponse = page.waitForResponse(r => r.request().method() === 'GET' && new URL(r.url()).pathname.endsWith('/quarterly-review/data/page'),{timeout:30000});
-  await page.locator('[data-dd-page="data"]').click();
-  const bundleReply=await bundleResponse;
-  if(bundleReply.status()!==200){const body=await bundleReply.json();assert.fail(`Data maintenance page failed (${bundleReply.status()}: ${body.error||'unknown'})`);}
+  const firstRead = await waitForDataRead(page, () => page.locator('[data-dd-page="data"]').click());
   const bundleReadMs=Date.now()-bundleStarted;
-  const firstPage=await bundleReply.json();
+  const firstPage=await page.evaluate(()=>window.TrendDataNavigation.getReadSnapshot());
+  assert(firstPage,'Maintenance read completed without a current packet');
   assert.equal(firstPage.read_schema_version,2);assert.equal(firstPage.page_size,50);assert.equal(firstPage.page,0);
   assert((firstPage.financial||[]).length<=300,'Financial page transported more than fifty six-metric rows');
   assert(Buffer.byteLength(JSON.stringify(firstPage))<750000,'Financial page unexpectedly large');

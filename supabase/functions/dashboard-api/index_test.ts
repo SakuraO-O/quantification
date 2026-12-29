@@ -19,7 +19,7 @@ let historyFailure: boolean;
 let marketDate: string | null;
 let assetType: string;
 let runtimeFailure = false;
-let authFailure=false;
+let authFailure=false;let authUnavailable=false;
 let compareAssets: Array<Record<string,unknown>> | null = null;
 let assetExtra: Record<string, unknown> = {};
 let historyOverride: Array<Record<string, unknown>> | null = null;
@@ -27,7 +27,7 @@ let historyOverride: Array<Record<string, unknown>> | null = null;
 const rows = Array.from({length:1103}, (_, index) => ({trade_date:`day-${index}`, close:index}));
 function reset() {
   compareAssets=null;
-  authFailure=false;
+  authFailure=false;authUnavailable=false;
   permissions = ["view_dashboard", "view_fundamentals"];
   calls = [];
   historyFailure = false;
@@ -44,8 +44,8 @@ globalThis.fetch = ((input: RequestInfo | URL, init?:RequestInit) => {
   if (url.origin !== "https://edge-test.invalid") throw new Error("Unexpected external request");
   calls.push(url);
   const json = (data: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(data), {status, headers:{"Content-Type":"application/json"}}));
-  if(url.pathname==='/rest/v1/rpc/dashboard_read_packet')return json({version:{dashboard_version_id:'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',payload:{assets:compareAssets||[{symbol:'sh600938',market:'CN',asset_type:assetType,trade_date:marketDate,...assetExtra,quarterly:{years:[2026]}}]}},runtime:runtimeFailure?null:{state:'current'},review:{invalidations:[]},allocation:{rows:[]}});
-  if (url.pathname === "/auth/v1/user") return authFailure?json({message:"expired"},401):json({id:"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", app_metadata:{role:"viewer", permissions}});
+  if(url.pathname==='/rest/v1/rpc/dashboard_read_packet'||url.pathname==='/rest/v1/rpc/dashboard_compare_packet')return json({version:{dashboard_version_id:'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',payload:{assets:compareAssets||[{symbol:'sh600938',market:'CN',asset_type:assetType,trade_date:marketDate,...assetExtra,quarterly:{years:[2026]}}]}},runtime:runtimeFailure?null:{state:'current'},review:{invalidations:[]},allocation:{rows:[]}});
+  if (url.pathname === "/auth/v1/user") return authUnavailable?json({message:"service unavailable"},500):authFailure?json({message:"expired"},401):json({id:"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", app_metadata:{role:"viewer", permissions}});
   if (url.pathname === "/rest/v1/rpc/review_overview") return json({invalidations:[]});
   if (url.pathname === "/rest/v1/rpc/dashboard_runtime_status") return runtimeFailure ? json({message:"status unavailable"},500) : json({state:"current",current_version_id:"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"});
   if (url.pathname === "/rest/v1/dashboard_publication_checks") return json([{dashboard_version_id:"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}]);
@@ -231,6 +231,10 @@ Deno.test("comparison authenticates, fixes a version and excludes raw current fa
  const req=()=>new Request('https://edge-test.invalid/functions/v1/dashboard-api/compare?symbols=sh600900,sh600795&version=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb&range=5',{headers:{Authorization:'Bearer test'}});
  let response=await handler(req());assertEquals(response.status,200);const body=await response.json();assertEquals(body.version,'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb');assert(Math.abs(body.companies[0].statistics.revenue_cagr-10)<1e-9);assert(!calls.some(u=>u.pathname.includes('financial_facts')));
  authFailure=true;response=await handler(req());assertEquals(response.status,401);
+});
+
+Deno.test("temporary auth service failure preserves the session and returns unavailable",async()=>{
+ reset();authUnavailable=true;const response=await handler(request('fundamentals'));assertEquals(response.status,503);assertEquals((await response.json()).error,'auth_unavailable');assertEquals(calls.filter(u=>u.pathname.startsWith('/rest/')).length,0);
 });
 
 Deno.test("restore process test boundaries", () => {

@@ -318,7 +318,7 @@ test('filters assets and opens index and stock details with chart labels', async
   expect(state.unexpected).toEqual([]);
 });
 
-test('closing index and stock details stays closed when their API responses arrive', async ({ page }) => {
+test('closing index and stock details cancels pending reads and stays closed', async ({ page }) => {
   const state = await mockBackend(page, { holdDetails: true });
   await login(page);
   await expect(page.locator('#dashboard-publication-status')).toBeVisible();
@@ -327,11 +327,11 @@ test('closing index and stock details stays closed when their API responses arri
     await page.locator(`#${type}-body tr`).first().click();
     await expect(page.locator('#detail-modal')).toBeVisible();
     await expect.poll(() => state.detailGates.length).toBe(1);
+    const aborted=page.waitForEvent('requestfailed',r=>r.url().includes('/dashboard-api/asset/')&&r.url().includes('section=history'));
     await page.locator('#stock-back:visible, #detail-modal [data-close="detail-modal"]:visible').click();
     await expect(page.locator('#detail-modal')).not.toBeVisible();
-    const response = page.waitForResponse(res => res.url().includes('/dashboard-api/asset/'));
+    await aborted;
     state.detailGates.shift()();
-    await response;
     await page.waitForTimeout(50);
     await expect(page.locator('#detail-modal')).not.toBeVisible();
   }
@@ -609,16 +609,16 @@ test('late status response cannot replace a signed-out view',async({page})=>{
   await expect(page.locator('#auth-gate')).toBeVisible();
 });
 
-test('older status poll cannot overwrite a newer successful response',async({page})=>{
+test('status requests coalesce while busy and queued refresh suppresses stale response',async({page})=>{
   await page.clock.install();let release;const gate=new Promise(resolve=>release=resolve);let polls=0;
   await mockBackend(page,{statusHandler:async route=>{
     const old=++polls===1;if(old)await gate;
     return json(route,{version:'local-fixed-version-1',generated_at:'2026-10-10T10:00:00Z',publication:{label:old?'发布失败':'数据正常',tone:old?'error':'good',markets:[],details:[]}});
   }});
   await login(page);await expect(page.locator('#dashboard-publication-status')).toBeVisible();await page.clock.runFor(16000);await expect.poll(()=>polls).toBe(1);
-  await page.clock.runFor(15000);await expect.poll(()=>polls).toBe(2);
-  await expect(page.locator('.publication-status')).toHaveText('数据正常');
-  const response=page.waitForResponse(r=>r.url().includes('/data-status'));release();await response;await page.clock.runFor(20);
+  await page.clock.runFor(15000);expect(polls).toBe(1);await page.evaluate(()=>{for(let i=0;i<20;i++)window.dispatchEvent(new Event('trend-dashboard-main-visible'));});expect(polls).toBe(1);
+  await expect(page.locator('.publication-status')).not.toHaveText('发布失败');
+  const response=page.waitForResponse(r=>r.url().includes('/data-status'));release();await response;await page.clock.runFor(20);await expect.poll(()=>polls).toBe(2);
   await expect(page.locator('.publication-status')).toHaveText('数据正常');
 });
 
@@ -1115,7 +1115,7 @@ test('v2 cached pages confirm versions silently, avoid unchanged reads and still
  await expect(page.locator('#dd-table tbody tr')).toHaveCount(2);await expect(page.locator('#dd-message')).toBeHidden();expect(completed).toBe(false);
  expect(state.backend.requests.slice(count).some(r=>r.includes('/data/page'))).toBe(false);
  release();const metric=await confirmation;await expect(page.locator('#dd-message')).toBeHidden();
- expect(metric.tab).toBe('financial');expect(metric.view).toBe('period');expect(metric.cache).toBe(true);expect(metric.visible_ms).toBeLessThan(100);
+ expect(metric.tab).toBe('financial');expect(metric.view).toBe('period');expect(await page.evaluate(()=>window.TrendDataNavigation.getReadSnapshot().read_schema_version)).toBe(2);expect(metric.cache).toBe(true);expect(metric.visible_ms).toBeLessThan(100);
  expect(state.backend.requests.filter(r=>r.includes('/data/options'))).toHaveLength(1);
  const pageReads=state.backend.requests.filter(r=>r.includes('/data/page')).length;
  await page.route('**/quarterly-review/data/revisions',route=>json(route,{error:'unavailable'},500));
@@ -1429,11 +1429,11 @@ test('formal data query covers ten views, single selection, clear and current-pa
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
  const fs=require('node:fs');const {compare}=await import('data:text/javascript;base64,'+fs.readFileSync('supabase/functions/dashboard-api/compare.js').toString('base64'));
  const stocks=[{...assets[1],symbol:'sh600900'},{...assets[1],symbol:'sh600795',name:'国电电力'}].map(a=>({...a,annual:{layout:'nonfinancial',disclosed_years:[2021,2025],years:[2021,2025],rows:{2021:{revenue:{value:100e8},roe:{value:10}},2025:{revenue:{value:146.41e8},roe:{value:14}}}}}));
- const state=await mockBackend(page,{customAssets:[assets[0],...stocks],compareHandler:(route,url)=>{expect(url.searchParams.get('version')).toBe('local-fixed-version-1');return json(route,{version:'local-fixed-version-1',...compare(url.searchParams.get('symbols').split(',').map(s=>stocks.find(a=>a.symbol===s)),url.searchParams)});}});
+ const state=await mockBackend(page,{customAssets:[assets[0],...stocks],compareHandler:(route,url)=>{expect(url.searchParams.get('version')).toBe('local-fixed-version-1');expect(url.searchParams.get('read_schema_version')).toBe('2');return json(route,{version:'local-fixed-version-1',...compare(url.searchParams.get('symbols').split(',').map(s=>stocks.find(a=>a.symbol===s)),url.searchParams)});}});
  await login(page);await expect(page.locator('main').first()).toBeVisible();await page.locator('[data-research-nav]').click();
  await expect(page.locator('[data-watch-code]')).toHaveCount(2);
  await page.locator('[data-watch-code]').nth(0).check();await page.locator('[data-watch-code]').nth(1).check();await page.locator('[data-native-watch-compare]').click();
- await expect(page.locator('.nc-matrix')).toContainText('10.00');
+ await expect(page.locator('.nc-matrix')).toContainText('10.00');await expect.poll(()=>page.evaluate(()=>window.__trendComparisonPerformance.length)).toBeGreaterThan(0);
  const before=state.requests.filter(p=>p.includes('/dashboard-api/compare')).length;state.reviewSummary={revision:99,invalidations:[]};await page.evaluate(()=>window.dispatchEvent(new Event('trend-dashboard-main-visible')));await expect.poll(()=>state.requests.filter(p=>p.includes('/dashboard-api/compare')).length).toBeGreaterThan(before);
  await page.locator('[data-view="table"]').click();await expect(page.locator('.nc-data')).toContainText('146.41');
  await expect(page).toHaveURL(/view=table/);expect(state.writes).toHaveLength(0);expect(errors).toEqual([]);

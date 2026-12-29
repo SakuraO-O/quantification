@@ -21,7 +21,7 @@ Deno.serve(async (request) => {
   const url = new URL(request.url);
   const authHeader = request.headers.get("Authorization");
   if (!authHeader) return json(request, { error: "unauthorized" }, 401);
-  const authorized = await authorizedClients(authHeader,traceFor(request));
+  const authorized = await authorizedClients(authHeader,traceFor(request),request.signal);
   if ("error" in authorized) return json(request, { error: authorized.error }, authorized.status);
   const { admin } = authorized;
   const permissions = new Set(["view_dashboard", "view_fundamentals", "edit_configuration"]);
@@ -31,7 +31,7 @@ Deno.serve(async (request) => {
   if(path==='/compare') {
     const symbols=(url.searchParams.get('symbols')||'').split(',');
     if(symbols.length<2||symbols.length>6||new Set(symbols).size!==symbols.length||symbols.some(s=>!/^((sh|sz|bj)[0-9]{6})$/.test(s)))return json(request,{error:'invalid_symbols'},400);
-    const result=await admin.rpc('dashboard_read_packet',{p_version:requestedVersion,p_symbol:null,p_quarterly:true,p_allocation:false});
+    const result=await admin.rpc('dashboard_compare_packet',{p_version:requestedVersion,p_symbols:symbols});
     if(result.error)return json(request,{error:'dashboard_query_failed'},503);
     if(!result.data)return json(request,{error:'dashboard_not_ready'},503);
     const packet=result.data;

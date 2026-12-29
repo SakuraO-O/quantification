@@ -112,3 +112,13 @@ test('fresh migration replay retains the reviewed signal-join trigger rather tha
  const actual=(await db.query("select prosrc from pg_proc where oid='public.data_revision_changed()'::regprocedure")).rows[0].prosrc;
  assert.equal(actual,expected);
 });
+test('comparison projection pins version, preserves annual evidence and restricts access',async t=>{
+ const db=await setup(t),annual={layout:'nonfinancial',years:[2025],rows:{2025:{revenue:{value:100,sources:[{document_id:'evidence',value:'100'}],review_dependencies:['annual:test:2025']}}}};
+ const assets=[{security_id:sid,symbol:'sh600900',asset_type:'股票',name:'A',annual,quarterly:{large:Array(1000).fill('unused')},pe:10},{symbol:'sz000651',asset_type:'股票',name:'B',annual,close:20},{symbol:'sz000333',asset_type:'股票',name:'unselected',annual}];
+ const id=(await db.query("insert into dashboard_versions(is_complete,payload,calculation_version,content_hash) values(true,$1,'test','compare') returning dashboard_version_id",[JSON.stringify({assets})])).rows[0].dashboard_version_id;
+ const run=async (symbols,version=id)=>(await db.query('select dashboard_compare_packet($1,$2::text[]) result',[version,symbols])).rows[0].result;
+ const result=await run(['sz000651','sh600900']);assert.equal(result.version.dashboard_version_id,id);assert.deepEqual(result.version.payload.assets.map(a=>a.symbol),['sz000651','sh600900']);assert.deepEqual(result.version.payload.assets[1].annual,annual);assert(!JSON.stringify(result).includes('unused'));assert(!JSON.stringify(result).includes('unselected'));
+ assert.equal(await run(['sh600900','sz000651'],'99999999-9999-9999-9999-999999999999'),null);
+ await assert.rejects(run(['sh600900','sh600900']),/invalid_symbols/);
+ await db.exec('set role authenticated');await assert.rejects(run(['sh600900','sz000651']),/permission denied/);
+});
