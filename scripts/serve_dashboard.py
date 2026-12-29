@@ -18,7 +18,7 @@ from tempfile import TemporaryDirectory
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SOURCE_DIR = REPO_ROOT / "codex"
 PAGE_ASSETS = (
-    *[(name, name) for name in ("dashboard_data_query.js", "dashboard_data_query.css", "dashboard_stock_query.js", "dashboard_stock_query.css")],
+    *[(name, name) for name in ("dashboard_data_query.js", "dashboard_data_query.css", "dashboard_stock_query.js", "dashboard_stock_query.css", "dashboard_compare.js", "dashboard_compare.css")],
     ("dashboard_research.js", "dashboard_research.js"),
     ("dashboard_research.css", "dashboard_research.css"),
     ("dashboard_example.html", "index.html"),
