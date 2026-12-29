@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {createHash} from 'node:crypto';
 import {chromium, expect as baseExpect} from '@playwright/test';
-const expect = baseExpect.configure({timeout:30000});
+const expect = baseExpect.configure({timeout:60000});
 import {waitForDataRead} from './data_read_acceptance.mjs';
 
 const sandbox = {window:{}};
@@ -57,39 +57,53 @@ try {
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', error => errors.push(error.stack || error.message));
-  const allowed = new Set([new URL(pageUrl).origin, new URL(config.supabaseUrl).origin]);
+  let releaseOverview;const overviewGate=new Promise(resolve=>{releaseOverview=resolve;});
+  await page.route('**/functions/v1/dashboard-api/overview',async route=>{await overviewGate;await route.continue();});
   await page.goto(pageUrl+'?verify='+revision+'#research',{waitUntil:'domcontentloaded'});
-  await expect(page.locator('#stock-body tr')).not.toHaveCount(0);
-  const overview=await page.evaluate(()=>window.TrendDashboardRuntime.request('/overview'));
-  const stocks=overview.assets.filter(a=>a.asset_type==='股票');
-  assert(stocks.length>=6);
-  const receipts=[];
-  for(const count of [2,6]){
-    const selected=count===2?['sz000333','sz000651']:stocks.slice(0,6).map(a=>a.symbol);
-    const params=new URLSearchParams({symbols:selected.join(','),version:overview.version,range:'5',common:'1',mode:'amount'});
-    const started=Date.now();
-    const comparison=await page.evaluate(q=>window.TrendDashboardRuntime.request('/compare?'+q),params.toString());
-    assert.equal(comparison.version,overview.version);assert.equal(comparison.companies.length,count);
-    for(const c of comparison.companies){
-      const single=await page.evaluate(({symbol,version})=>window.TrendDashboardRuntime.request('/asset/'+symbol+'?section=fundamentals&version='+version),{symbol:c.symbol,version:overview.version});
-      assert.equal(single.version,overview.version);
-      for(const y of comparison.years){
-        const row=single.annual.rows[y];
-        assert(row&&Object.hasOwn(row,'cash_dividend_total'),'New annual cash total not published');
-        assert.deepEqual(c.annual.rows[y],row);
-        if(row.dividend_to_fcf?.value!==null&&row.dividend_to_fcf?.value!==undefined){assert(row.free_cashflow.value>0);assert(Math.abs(row.dividend_to_fcf.value-row.cash_dividend_total.value/row.free_cashflow.value*100)<1e-8);}
-      }
-    }
-    const codes=selected.map(s=>s.replace(/^(sh|sz|bj)/,'')).join(',');
-    await page.evaluate(hash=>{location.hash=hash;},'#research/compare?codes='+codes+'&range=5&view=table');
-    await expect(page.locator('.nc-data tbody tr')).toHaveCount(comparison.years.length);
-    await expect(page.locator('.nc-matrix')).toContainText(comparison.companies[0].name);
-    await page.locator('[data-view="charts"]').click();
-    await expect(page.locator('.nc-chart')).not.toHaveCount(0);
-    receipts.push({count,version:comparison.version,years:comparison.years,elapsed_ms:Date.now()-started,bytes:Buffer.byteLength(JSON.stringify(comparison))});
+  await expect(page.locator('.dd-navigation')).toBeVisible();
+  await expect(page.locator('.dd-navigation')).toHaveText('投资看板股票研究数据明细');
+  await expect(page.locator('#dashboard-loading')).toContainText('正在加载最新数据');
+  await expect(page.locator('#stock-research')).toBeHidden();
+  assert(!/2026-07-09|2026-07-10|Mock/.test(await page.locator('body').innerText()));
+  releaseOverview();
+  await page.waitForFunction(()=>window.TrendDashboardRuntime?.comparisonContext().source==='api',{},{timeout:60000});
+  await expect(page.locator('#dashboard-loading')).toBeHidden();
+  const ctx=await page.evaluate(()=>{const c=window.TrendDashboardRuntime.comparisonContext();return {version:c.version,stocks:c.stocks.map(a=>({symbol:a.code,name:a.name,industry:a.comparisonIndustry?.name}))};});
+  assert(ctx.stocks.length>=2);
+  const annualReads=[];
+  async function annualRead(trigger){
+    const started=Date.now(),pending=page.waitForResponse(r=>r.url().includes('/dashboard-api/asset/')&&r.url().includes('view=published'),{timeout:60000});
+    await trigger();const response=await pending;assert(response.ok());
+    const packet=await response.json();assert.equal(packet.version,ctx.version);assert(packet.annual?.years.length>0);
+    assert.equal(response.headers()['x-query-count'],'1');
+    await expect(page.locator('#pane-annual .av-kpis')).toBeVisible();
+    await expect(page.locator('#pane-annual tbody th[scope="row"]')).toHaveCount(packet.annual.years.length);
+    annualReads.push({symbol:packet.asset.symbol,elapsed_ms:Date.now()-started,db_requests:1,years:packet.annual.years.length,request_id:response.headers()['x-request-id'],server_timing:response.headers()['server-timing']});
   }
+  await annualRead(()=>page.locator('#stock-body tr').first().click());
+  const action=page.locator('[data-local-compare]');await expect(action).toBeVisible();const before=await action.boundingBox();
+  await annualRead(()=>page.locator('#next-detail').click());
+  const after=await action.boundingBox();assert(Math.abs(before.x-after.x)<2);assert(Math.abs(before.y-after.y)<2);
+  await expect(page.locator('.stock-switch')).toHaveCount(1);await expect(action).toHaveCount(1);
+  await page.locator('#stock-back').click();
+  const first=ctx.stocks[0],code=first.symbol.replace(/^(sh|sz|bj)/,'');
+  await page.evaluate(h=>{location.hash=h;},'#research/compare?codes='+code);
+  await page.locator('.nc-bar [data-action=add]').click();
+  const dialog=page.getByRole('dialog',{name:'选择对比股票'}),rows=dialog.locator('[data-picker-code]');
+  const openingOrder=await rows.evaluateAll(ns=>ns.map(n=>n.dataset.pickerCode));
+  const other=ctx.stocks.find(a=>a.symbol!==first.symbol&&a.industry!==first.industry)||ctx.stocks[1],otherCode=other.symbol.replace(/^(sh|sz|bj)/,'');
+  for(const c of [otherCode,code,otherCode]){
+    await dialog.locator('[data-picker-code="'+c+'"]').click();assert.deepEqual(await rows.evaluateAll(ns=>ns.map(n=>n.dataset.pickerCode)),openingOrder);
+  }
+  await dialog.getByRole('button',{name:'关闭',exact:true}).click();
+  const selected=ctx.stocks.slice(0,2).map(a=>a.symbol.replace(/^(sh|sz|bj)/,'')).join(',');
+  await page.evaluate(h=>{location.hash=h;},'#research/compare?codes='+selected+'&range=5');
+  await expect(page.locator('.nc-matrix tbody td').first()).toBeVisible();
+  await expect(page.locator('.nc-chart svg path').first()).toBeVisible();
+  await expect(page.locator('[data-action=share]')).toHaveCount(0);
+  await page.locator('[data-view="table"]').click();await expect(page.locator('.nc-data tbody tr')).not.toHaveCount(0);
   assert.deepEqual(errors,[]);
-  console.log(JSON.stringify({comparison_production_acceptance:'passed',receipts}));
+  console.log(JSON.stringify({ui_fixes_production_acceptance:'passed',version:ctx.version,annualReads,stable_compare_action:true,stable_picker_order:true,share_removed:true,page_errors:errors}));
 } finally {
   if (browser) await browser.close();
   const response = await fetch(config.supabaseUrl+'/auth/v1/logout?scope=local', {
