@@ -613,7 +613,7 @@ test('older status poll cannot overwrite a newer successful response',async({pag
   await page.clock.install();let release;const gate=new Promise(resolve=>release=resolve);let polls=0;
   await mockBackend(page,{statusHandler:async route=>{
     const old=++polls===1;if(old)await gate;
-    return json(route,{review:state.reviewSummary,version:'local-fixed-version-1',generated_at:'2026-10-10T10:00:00Z',publication:{label:old?'发布失败':'数据正常',tone:old?'error':'good',markets:[],details:[]}});
+    return json(route,{version:'local-fixed-version-1',generated_at:'2026-10-10T10:00:00Z',publication:{label:old?'发布失败':'数据正常',tone:old?'error':'good',markets:[],details:[]}});
   }});
   await login(page);await expect(page.locator('#dashboard-publication-status')).toBeVisible();await page.clock.runFor(16000);await expect.poll(()=>polls).toBe(1);
   await page.clock.runFor(15000);await expect.poll(()=>polls).toBe(2);
