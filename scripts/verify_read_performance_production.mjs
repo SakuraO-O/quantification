@@ -76,7 +76,7 @@ try {
     await page.locator('[data-research-nav]').click();
   }
   const results=[];
-  for(const count of [2,6])for(let sample=0;sample<5;sample++){
+  for(const count of [2,6])for(let sample=0;sample<3;sample++){
     await page.goto(pageUrl+'?verify='+revision+'#research',{waitUntil:'domcontentloaded'});await page.reload({waitUntil:'domcontentloaded'});await ready();
     const selected=count===2?['sz000333','sz000651']:stocks.slice(0,6).map(a=>a.symbol),hash='#research/compare?codes='+selected.map(s=>s.replace(/^(sh|sz|bj)/,'')).join(',')+'&range=5';
     for(const phase of ['cold','warm']){

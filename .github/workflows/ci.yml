@@ -21,6 +21,7 @@ permissions:
 
 jobs:
   test:
+    if: github.event_name != 'workflow_dispatch' || !inputs.verify_production
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -48,6 +49,7 @@ jobs:
           node --test tests/compare.test.mjs
 
   browser-and-edge:
+    if: github.event_name != 'workflow_dispatch' || !inputs.verify_production
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -88,6 +90,7 @@ jobs:
         run: node scripts/verify_${{ inputs.acceptance_scope == 'performance' && 'read_performance' || inputs.acceptance_scope == 'comparison' && 'comparison' || 'dashboard' }}_production.mjs
 
   postgres-concurrency:
+    if: github.event_name != 'workflow_dispatch' || !inputs.verify_production
     runs-on: ubuntu-latest
     timeout-minutes: 10
     services:
