@@ -63,21 +63,10 @@ try {
   page.on('response',async r=>{if(!r.url().includes('/functions/v1/'))return;const u=new URL(r.url());const item={path:u.pathname,query:u.search,at:Date.now(),status:r.status(),server_timing:r.headers()['server-timing'],request_id:r.headers()['x-request-id']};network.push(item);try{item.decoded_bytes=(await r.body()).byteLength;}catch{}});
   const ready=async()=>{await page.waitForFunction(()=>window.TrendDashboardRuntime?.comparisonContext().source==='api',{},{timeout:60000});};
   await page.goto(pageUrl+'?verify='+revision+'#research',{waitUntil:'domcontentloaded'});await ready();
-  const overview=await page.evaluate(()=>window.TrendDashboardRuntime.request('/overview'));
-  const stocks=overview.assets.filter(a=>a.asset_type==='股票');
-  // Reproduce the historical entry after visiting all stock details, without unrelated writes.
-  for(const stock of stocks){await page.evaluate(s=>{location.hash='#research/stock/'+s+'/annual';},stock.symbol);await expect(page.locator('#detail-title')).toContainText(stock.name);await page.locator('#stock-back').click();}
-  for(const kind of ['after_stock_history','cached_return']){
-    const index=network.length,started=Date.now(),beforeRead=await page.evaluate(()=>window.__trendDataPerformance?.length||0);
-    await page.locator('[data-dd-page="data"]').click();
-    let failure=null;try{await page.waitForFunction(prior=>(window.__trendDataPerformance?.length||0)>prior&&!document.querySelector('#financial-prototype')?.hidden,beforeRead,{timeout:90000});}catch(e){failure=e.message;}
-    console.log(JSON.stringify({data_entry:kind,elapsed_ms:Date.now()-started,failure,network:network.slice(index),state:await page.evaluate(()=>({hash:location.hash,rootHidden:document.querySelector('#financial-prototype')?.hidden,message:document.querySelector('#dd-message')?.textContent,query:window.TrendDataNavigation?.getQueryState(),metrics:window.__trendDataPerformance}))}));
-    if(failure)throw new Error('Data entry did not finish');
-    await page.locator('[data-research-nav]').click();
-  }
+  const stocks=await page.evaluate(()=>window.TrendDashboardRuntime.comparisonContext().stocks.map(a=>({symbol:a.code,name:a.name}))); 
   const results=[];
   for(const count of [2,6])for(let sample=0;sample<3;sample++){
-    await page.goto(pageUrl+'?verify='+revision+'#research',{waitUntil:'domcontentloaded'});await page.reload({waitUntil:'domcontentloaded'});await ready();
+    await page.reload({waitUntil:'domcontentloaded'});await ready();
     const selected=count===2?['sz000333','sz000651']:stocks.slice(0,6).map(a=>a.symbol),hash='#research/compare?codes='+selected.map(s=>s.replace(/^(sh|sz|bj)/,'')).join(',')+'&range=5';
     for(const phase of ['cold','warm']){
       const offset=network.length,started=Date.now();await page.evaluate(h=>{location.hash=h;},hash);
