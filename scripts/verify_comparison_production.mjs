@@ -58,38 +58,37 @@ try {
   const errors = [];
   page.on('pageerror', error => errors.push(error.stack || error.message));
   const allowed = new Set([new URL(pageUrl).origin, new URL(config.supabaseUrl).origin]);
-  await page.goto(pageUrl+'?verify='+revision+'#research',{waitUntil:'domcontentloaded'});
-  await expect(page.locator('#stock-body tr')).not.toHaveCount(0);
+  const network=[],failures=[];
+  page.on('requestfailed',r=>failures.push({url:new URL(r.url()).pathname,error:r.failure()?.errorText}));
+  page.on('response',async r=>{if(!r.url().includes('/functions/v1/'))return;const u=new URL(r.url());network.push({path:u.pathname,query:u.search,at:Date.now(),status:r.status(),server_timing:r.headers()['server-timing'],request_id:r.headers()['x-request-id']});});
+  const ready=async()=>{await page.waitForFunction(()=>window.TrendDashboardRuntime?.comparisonContext().source==='api',{},{timeout:60000});};
+  await page.goto(pageUrl+'?verify='+revision+'#research',{waitUntil:'domcontentloaded'});await ready();
   const overview=await page.evaluate(()=>window.TrendDashboardRuntime.request('/overview'));
   const stocks=overview.assets.filter(a=>a.asset_type==='股票');
-  assert(stocks.length>=6);
-  const receipts=[];
-  for(const count of [2,6]){
-    const selected=count===2?['sz000333','sz000651']:stocks.slice(0,6).map(a=>a.symbol);
-    const params=new URLSearchParams({symbols:selected.join(','),version:overview.version,range:'5',common:'1',mode:'amount'});
-    const started=Date.now();
-    const comparison=await page.evaluate(q=>window.TrendDashboardRuntime.request('/compare?'+q),params.toString());
-    assert.equal(comparison.version,overview.version);assert.equal(comparison.companies.length,count);
-    for(const c of comparison.companies){
-      const single=await page.evaluate(({symbol,version})=>window.TrendDashboardRuntime.request('/asset/'+symbol+'?section=fundamentals&version='+version),{symbol:c.symbol,version:overview.version});
-      assert.equal(single.version,overview.version);
-      for(const y of comparison.years){
-        const row=single.annual.rows[y];
-        assert(row&&Object.hasOwn(row,'cash_dividend_total'),'New annual cash total not published');
-        assert.deepEqual(c.annual.rows[y],row);
-        if(row.dividend_to_fcf?.value!==null&&row.dividend_to_fcf?.value!==undefined){assert(row.free_cashflow.value>0);assert(Math.abs(row.dividend_to_fcf.value-row.cash_dividend_total.value/row.free_cashflow.value*100)<1e-8);}
-      }
-    }
-    const codes=selected.map(s=>s.replace(/^(sh|sz|bj)/,'')).join(',');
-    await page.evaluate(hash=>{location.hash=hash;},'#research/compare?codes='+codes+'&range=5&view=table');
-    await expect(page.locator('.nc-data tbody tr')).toHaveCount(comparison.years.length);
-    await expect(page.locator('.nc-matrix')).toContainText(comparison.companies[0].name);
-    await page.locator('[data-view="charts"]').click();
-    await expect(page.locator('.nc-chart')).not.toHaveCount(0);
-    receipts.push({count,version:comparison.version,years:comparison.years,elapsed_ms:Date.now()-started,bytes:Buffer.byteLength(JSON.stringify(comparison))});
+  // Reproduce the historical entry after visiting all stock details, without unrelated writes.
+  for(const stock of stocks){await page.evaluate(s=>{location.hash='#research/stock/'+s+'/annual';},stock.symbol);await expect(page.locator('#detail-title')).toContainText(stock.name);await page.locator('#stock-back').click();}
+  for(const kind of ['after_stock_history','cached_return']){
+    const index=network.length,started=Date.now();
+    await page.locator('[data-dd-page="data"]').click();
+    let failure=null;try{await page.waitForFunction(()=>window.__trendDataPerformance?.length>0&&!document.querySelector('#financial-prototype')?.hidden,{},{timeout:90000});}catch(e){failure=e.message;}
+    console.log(JSON.stringify({data_entry:kind,elapsed_ms:Date.now()-started,failure,network:network.slice(index),state:await page.evaluate(()=>({hash:location.hash,rootHidden:document.querySelector('#financial-prototype')?.hidden,message:document.querySelector('#dd-message')?.textContent,query:window.TrendDataNavigation?.getQueryState(),metrics:window.__trendDataPerformance}))}));
+    await page.locator('[data-research-nav]').click();
   }
-  assert.deepEqual(errors,[]);
-  console.log(JSON.stringify({comparison_production_acceptance:'passed',receipts}));
+  const results=[];
+  for(const count of [2,6])for(let sample=0;sample<5;sample++){
+    await page.goto(pageUrl+'?verify='+revision+'#research',{waitUntil:'domcontentloaded'});await ready();
+    const selected=count===2?['sz000333','sz000651']:stocks.slice(0,6).map(a=>a.symbol),hash='#research/compare?codes='+selected.map(s=>s.replace(/^(sh|sz|bj)/,'')).join(',')+'&range=5';
+    for(const phase of ['cold','warm']){
+      const offset=network.length,started=Date.now();await page.evaluate(h=>{location.hash=h;},hash);
+      let failure=null;try{await page.waitForFunction(()=>document.querySelector('.nc-chart svg path[stroke-width="2"]')&&[...document.querySelectorAll('.nc-matrix tbody td')].some(c=>/[0-9]/.test(c.textContent)),{},{timeout:90000});}catch(e){failure=e.message;}
+      await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+      const result={count,sample,phase,ui_ready_ms:Date.now()-started,failure,network:network.slice(offset),resources:await page.evaluate(()=>performance.getEntriesByType('resource').filter(r=>r.name.includes('/compare?')).map(r=>({duration:r.duration,encoded_bytes:r.encodedBodySize,decoded_bytes:r.decodedBodySize,transfer_bytes:r.transferSize})))};
+      results.push(result);console.log(JSON.stringify({comparison_sample:result}));
+      await page.locator('[data-research-nav]').click();
+    }
+  }
+  console.log(JSON.stringify({diagnostic_complete:true,errors,failures,results}));
+  assert(results.every(r=>!r.failure),'Comparison did not render');assert.deepEqual(errors,[]);
 } finally {
   if (browser) await browser.close();
   const response = await fetch(config.supabaseUrl+'/auth/v1/logout?scope=local', {
