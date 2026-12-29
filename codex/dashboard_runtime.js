@@ -1028,7 +1028,7 @@
     const version = runtimeState.version;
     const reviewRevision = runtimeState.reviewRevision;
     const controller=new AbortController();runtimeState.detailControllers.set(key,controller);
-    const request = waitForDetailSelection(controller.signal).then(()=>apiFetch(`/asset/${encodeURIComponent(asset.code)}?range=${rangeKey(months)}&section=${section}&version=${encodeURIComponent(version || "")}`,{signal:controller.signal}))
+    const request = (stocks.includes(asset)?waitForDetailSelection(controller.signal):Promise.resolve()).then(()=>apiFetch(`/asset/${encodeURIComponent(asset.code)}?range=${rangeKey(months)}&section=${section}&version=${encodeURIComponent(version || "")}`,{signal:controller.signal}))
       .then(detail => {
         if (version !== runtimeState.version || (section === "fundamentals" && reviewRevision !== runtimeState.reviewRevision)) return;
         runtimeState.detailErrors.delete(key);
