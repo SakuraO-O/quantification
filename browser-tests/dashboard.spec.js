@@ -1451,3 +1451,9 @@ test('six-stock comparison on mobile keeps all columns and rejects seventh selec
  await page.locator('[data-view="table"]').click();await expect(page.locator('.nc-data')).toContainText('125.00');
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
 });
+
+test('rapid stock visits discard detail reads before dispatch',async({page})=>{
+ const state=await mockBackend(page);await login(page);await expect(page.locator('#dashboard-publication-status')).toBeVisible();
+ await page.evaluate(()=>{for(let i=0;i<14;i++){openDetail('stock',0);document.querySelector('#stock-back').click();}});
+ await page.waitForTimeout(300);expect(state.requests.filter(r=>r.includes('/dashboard-api/asset/'))).toHaveLength(0);await expect(page.locator('#stock-detail-page')).toBeHidden();
+});

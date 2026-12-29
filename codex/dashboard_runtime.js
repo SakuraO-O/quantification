@@ -1005,6 +1005,13 @@
     const prefix=keepCode?runtimeState.version+':'+keepCode+':':null;
     for(const [key,controller] of runtimeState.detailControllers){if(prefix&&key.startsWith(prefix))continue;controller.abort();runtimeState.detailControllers.delete(key);runtimeState.detailRequests.delete(key);}
   }
+  function waitForDetailSelection(signal){
+    return new Promise((resolve,reject)=>{
+      const abort=()=>{clearTimeout(timer);reject(new DOMException('Selection changed','AbortError'));};
+      const timer=setTimeout(()=>{signal.removeEventListener('abort',abort);resolve();},200);
+      if(signal.aborted)abort();else signal.addEventListener('abort',abort,{once:true});
+    });
+  }
   async function loadAssetDetail(asset, months, section = "history") {
     if (runtimeState.source !== "api") return;
     const key = detailRequestKey(asset, section === "fundamentals" ? 12 : months, section);
@@ -1021,7 +1028,7 @@
     const version = runtimeState.version;
     const reviewRevision = runtimeState.reviewRevision;
     const controller=new AbortController();runtimeState.detailControllers.set(key,controller);
-    const request = apiFetch(`/asset/${encodeURIComponent(asset.code)}?range=${rangeKey(months)}&section=${section}&version=${encodeURIComponent(version || "")}`,{signal:controller.signal})
+    const request = waitForDetailSelection(controller.signal).then(()=>apiFetch(`/asset/${encodeURIComponent(asset.code)}?range=${rangeKey(months)}&section=${section}&version=${encodeURIComponent(version || "")}`,{signal:controller.signal}))
       .then(detail => {
         if (version !== runtimeState.version || (section === "fundamentals" && reviewRevision !== runtimeState.reviewRevision)) return;
         runtimeState.detailErrors.delete(key);
