@@ -75,7 +75,7 @@ window.TrendReportYears=(()=>{
     navigationCache.invalidate(e=>e.stamp!==Cache.stamp(revisions,'financial'));
     state.revisions=revisions;
   }
-  function resetCache(){epoch++;pageCache.clear();navigationCache.clear();scrollPositions.clear();state.renderedKey=null;loadController?.abort();detailController?.abort();inFlight.clear();}
+  function resetCache(){epoch++;pageCache.clear();navigationCache.clear();scrollPositions.clear();state.renderedKey=null;state.lastPage=null;loadController?.abort();detailController?.abort();inFlight.clear();}
   const main = document.querySelector('main');
   const nav = document.createElement('nav'); nav.className='dd-navigation';nav.hidden=true;
   nav.setAttribute('aria-label','主导航');
@@ -111,6 +111,7 @@ window.TrendReportYears=(()=>{
   function message(text, error=false) {const el=root.querySelector('#dd-message');el.textContent=text;el.className=error?'fm-form-error':'fm-action-result';el.hidden=!text;}
   window.TrendDataNavigation = {
     show: showPage,
+    getReadSnapshot: () => state.lastPage ? structuredClone(state.lastPage) : null,
     getQueryState: () => ({tab:state.tab,view:selectedView(),filters:{...filter()},total:state.bundle?.total??null}),
     applyFilters: patch => {
       Object.assign(filter(),patch);
@@ -150,7 +151,7 @@ window.TrendReportYears=(()=>{
         const revisions=await api('/data/revisions',undefined,signal);if(sequence!==state.sequence||!state.loggedIn)return false;
         acceptRevisions(revisions);
         if(entry.stamp===Cache.stamp(revisions,tab)){
-          state.statusUnknown=false;if(tab==='sources')renderSources();message('');performanceReads.push({...state.responseMetric,tab,view,cache:true,visible_ms:visible,confirmed_ms:performance.now()-started});if(performanceReads.length>100)performanceReads.shift();return true;
+          state.lastPage=entry.value;state.statusUnknown=false;if(tab==='sources')renderSources();message('');performanceReads.push({...state.responseMetric,tab,view,cache:true,visible_ms:visible,confirmed_ms:performance.now()-started});if(performanceReads.length>100)performanceReads.shift();return true;
         }
         message('数据已变化，正在读取当前数据…');root.querySelector('#dd-table').textContent='';
       }
@@ -169,7 +170,7 @@ window.TrendReportYears=(()=>{
       if(sequence!==state.sequence||tab!==state.tab||view!==selectedView()||!state.loggedIn)return false;
       acceptRevisions(result.revisions);
       if(result.revisions?.catalog_rev!==undefined&&state.bundle.catalog_rev!==result.revisions.catalog_rev){const options=await api('/data/options',undefined,signal);if(sequence!==state.sequence)return false;state.bundle={...state.bundle,...options};}
-      state.bundle={...state.bundle,...result};if(tab==='market')state.market=result;state.statusUnknown=false;state.lastReadChanged=true;
+      state.lastPage=result;state.bundle={...state.bundle,...result};if(tab==='market')state.market=result;state.statusUnknown=false;state.lastReadChanged=true;
       const pageKey=tab+':'+view,last=Math.max(0,Math.ceil(result.total/50)-1);
       if((state.pages[pageKey]||0)>last){state.pages[pageKey]=last;return load(quiet);}
       if(config.dataCacheEnabled===true&&result.read_schema_version===2)pageCache.set(key,result,Cache.stamp(result.revisions,tab),tab);

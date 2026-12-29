@@ -1115,7 +1115,7 @@ test('v2 cached pages confirm versions silently, avoid unchanged reads and still
  await expect(page.locator('#dd-table tbody tr')).toHaveCount(2);await expect(page.locator('#dd-message')).toBeHidden();expect(completed).toBe(false);
  expect(state.backend.requests.slice(count).some(r=>r.includes('/data/page'))).toBe(false);
  release();const metric=await confirmation;await expect(page.locator('#dd-message')).toBeHidden();
- expect(metric.tab).toBe('financial');expect(metric.view).toBe('period');expect(metric.cache).toBe(true);expect(metric.visible_ms).toBeLessThan(100);
+ expect(metric.tab).toBe('financial');expect(metric.view).toBe('period');expect(await page.evaluate(()=>window.TrendDataNavigation.getReadSnapshot().read_schema_version)).toBe(2);expect(metric.cache).toBe(true);expect(metric.visible_ms).toBeLessThan(100);
  expect(state.backend.requests.filter(r=>r.includes('/data/options'))).toHaveLength(1);
  const pageReads=state.backend.requests.filter(r=>r.includes('/data/page')).length;
  await page.route('**/quarterly-review/data/revisions',route=>json(route,{error:'unavailable'},500));
@@ -1429,11 +1429,11 @@ test('formal data query covers ten views, single selection, clear and current-pa
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
  const fs=require('node:fs');const {compare}=await import('data:text/javascript;base64,'+fs.readFileSync('supabase/functions/dashboard-api/compare.js').toString('base64'));
  const stocks=[{...assets[1],symbol:'sh600900'},{...assets[1],symbol:'sh600795',name:'国电电力'}].map(a=>({...a,annual:{layout:'nonfinancial',disclosed_years:[2021,2025],years:[2021,2025],rows:{2021:{revenue:{value:100e8},roe:{value:10}},2025:{revenue:{value:146.41e8},roe:{value:14}}}}}));
- const state=await mockBackend(page,{customAssets:[assets[0],...stocks],compareHandler:(route,url)=>{expect(url.searchParams.get('version')).toBe('local-fixed-version-1');return json(route,{version:'local-fixed-version-1',...compare(url.searchParams.get('symbols').split(',').map(s=>stocks.find(a=>a.symbol===s)),url.searchParams)});}});
+ const state=await mockBackend(page,{customAssets:[assets[0],...stocks],compareHandler:(route,url)=>{expect(url.searchParams.get('version')).toBe('local-fixed-version-1');expect(url.searchParams.get('read_schema_version')).toBe('2');return json(route,{version:'local-fixed-version-1',...compare(url.searchParams.get('symbols').split(',').map(s=>stocks.find(a=>a.symbol===s)),url.searchParams)});}});
  await login(page);await expect(page.locator('main').first()).toBeVisible();await page.locator('[data-research-nav]').click();
  await expect(page.locator('[data-watch-code]')).toHaveCount(2);
  await page.locator('[data-watch-code]').nth(0).check();await page.locator('[data-watch-code]').nth(1).check();await page.locator('[data-native-watch-compare]').click();
- await expect(page.locator('.nc-matrix')).toContainText('10.00');
+ await expect(page.locator('.nc-matrix')).toContainText('10.00');await expect.poll(()=>page.evaluate(()=>window.__trendComparisonPerformance.length)).toBeGreaterThan(0);
  const before=state.requests.filter(p=>p.includes('/dashboard-api/compare')).length;state.reviewSummary={revision:99,invalidations:[]};await page.evaluate(()=>window.dispatchEvent(new Event('trend-dashboard-main-visible')));await expect.poll(()=>state.requests.filter(p=>p.includes('/dashboard-api/compare')).length).toBeGreaterThan(before);
  await page.locator('[data-view="table"]').click();await expect(page.locator('.nc-data')).toContainText('146.41');
  await expect(page).toHaveURL(/view=table/);expect(state.writes).toHaveLength(0);expect(errors).toEqual([]);
