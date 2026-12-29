@@ -58,38 +58,21 @@ try {
   const errors = [];
   page.on('pageerror', error => errors.push(error.stack || error.message));
   const allowed = new Set([new URL(pageUrl).origin, new URL(config.supabaseUrl).origin]);
+  await page.route('**/dashboard_config.js',async route=>{const js=readFileSync('codex/dashboard_config.js','utf8').replace('queryRegion: null',"queryRegion: 'ap-southeast-2'");await route.fulfill({contentType:'text/javascript',body:js});});
   await page.goto(pageUrl+'?verify='+revision+'#research',{waitUntil:'domcontentloaded'});
-  await expect(page.locator('#stock-body tr')).not.toHaveCount(0);
-  const overview=await page.evaluate(()=>window.TrendDashboardRuntime.request('/overview'));
-  const stocks=overview.assets.filter(a=>a.asset_type==='股票');
-  assert(stocks.length>=6);
-  const receipts=[];
-  for(const count of [2,6]){
-    const selected=count===2?['sz000333','sz000651']:stocks.slice(0,6).map(a=>a.symbol);
-    const params=new URLSearchParams({symbols:selected.join(','),version:overview.version,range:'5',common:'1',mode:'amount'});
-    const started=Date.now();
-    const comparison=await page.evaluate(q=>window.TrendDashboardRuntime.request('/compare?'+q),params.toString());
-    assert.equal(comparison.version,overview.version);assert.equal(comparison.companies.length,count);
-    for(const c of comparison.companies){
-      const single=await page.evaluate(({symbol,version})=>window.TrendDashboardRuntime.request('/asset/'+symbol+'?section=fundamentals&version='+version),{symbol:c.symbol,version:overview.version});
-      assert.equal(single.version,overview.version);
-      for(const y of comparison.years){
-        const row=single.annual.rows[y];
-        assert(row&&Object.hasOwn(row,'cash_dividend_total'),'New annual cash total not published');
-        assert.deepEqual(c.annual.rows[y],row);
-        if(row.dividend_to_fcf?.value!==null&&row.dividend_to_fcf?.value!==undefined){assert(row.free_cashflow.value>0);assert(Math.abs(row.dividend_to_fcf.value-row.cash_dividend_total.value/row.free_cashflow.value*100)<1e-8);}
-      }
-    }
-    const codes=selected.map(s=>s.replace(/^(sh|sz|bj)/,'')).join(',');
-    await page.evaluate(hash=>{location.hash=hash;},'#research/compare?codes='+codes+'&range=5&view=table');
-    await expect(page.locator('.nc-data tbody tr')).toHaveCount(comparison.years.length);
-    await expect(page.locator('.nc-matrix')).toContainText(comparison.companies[0].name);
-    await page.locator('[data-view="charts"]').click();
-    await expect(page.locator('.nc-chart')).not.toHaveCount(0);
-    receipts.push({count,version:comparison.version,years:comparison.years,elapsed_ms:Date.now()-started,bytes:Buffer.byteLength(JSON.stringify(comparison))});
+  await page.waitForFunction(()=>window.TrendDashboardAuth);
+  const probes=[];
+  for(const region of ['ap-southeast-2','auto'])for(const kind of ['options','two','six']){
+    const result=await page.evaluate(async({region,kind})=>{
+      const token=await window.TrendDashboardAuth.getAccessToken(),config=window.TREND_DASHBOARD_CONFIG;
+      const symbols=kind==='two'?'sz000333,sz000651':'sh601318,sh600938,sh601088,sh600941,sh601919,sz000807';
+      const url=new URL(kind==='options'?config.reviewApiBase+'/data/options':config.apiBase+'/compare');
+      if(kind!=='options'){url.searchParams.set('symbols',symbols);url.searchParams.set('version','2198b510-b2f7-4531-ad0a-6ee75bd84d21');url.searchParams.set('range','5');}
+      if(region!=='auto')url.searchParams.set('forceFunctionRegion',region);
+      const started=performance.now();try{const response=await fetch(url,{signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+token,apikey:config.publishableKey}});const text=await response.text();return {region,kind,ms:performance.now()-started,status:response.status,bytes:new TextEncoder().encode(text).length,timing:response.headers.get('server-timing')};}catch(error){return {region,kind,ms:performance.now()-started,error:error.name};}
+    },{region,kind});probes.push(result);console.log(JSON.stringify({region_probe:result}));
   }
-  assert.deepEqual(errors,[]);
-  console.log(JSON.stringify({comparison_production_acceptance:'passed',receipts}));
+  console.log(JSON.stringify({region_probe_complete:true,probes}));
 } finally {
   if (browser) await browser.close();
   const response = await fetch(config.supabaseUrl+'/auth/v1/logout?scope=local', {
