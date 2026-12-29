@@ -104,6 +104,18 @@ Deno.serve(async (request) => {
     const symbol = decodeURIComponent(path.slice("/asset/".length));
     const asset = assets.find((item) => item.symbol === symbol);
     if (!asset) return json(request, { error: "asset_not_found" }, 404);
+    // Annual and quarterly displays already contain reviewed, version-pinned values.
+    // Live evidence queries belong to the separate source tab and must not delay them.
+    if (url.searchParams.get("section") === "fundamentals" && url.searchParams.get("view") === "published") {
+      if (!canViewFundamentals) return json(request, {error:"forbidden"}, 403);
+      return json(request, {
+        version: version.dashboard_version_id, asset: withoutDetail(asset),
+        annual: asset.asset_type === "股票" ? asset.annual ?? null : null,
+        quarterly: asset.asset_type === "股票" ? asset.quarterly ?? null : null,
+        fundamental_assessment: asset.fundamental_assessment ?? null,
+        fundamentals_access: true,
+      });
+    }
     const { data: security } = await admin.from("securities").select("security_id")
       .eq("symbol", symbol).eq("market", String(asset.market ?? "")).eq("is_active", true).maybeSingle();
     if (!security) return json(request, { error: "asset_not_found" }, 404);

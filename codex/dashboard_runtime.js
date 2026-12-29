@@ -59,6 +59,31 @@
   runtimeState.apiBase = String(injected.apiBase || localStorage.getItem("trend-dashboard-api-base") || "").replace(/\/$/, "");
   runtimeState.portfolioApiBase = String(injected.portfolioApiBase || "").replace(/\/$/, "");
 
+  const loading = document.createElement("section");
+  loading.id = "dashboard-loading";
+  loading.hidden = true;
+  loading.setAttribute("role", "status");
+  document.querySelector(".topbar").after(loading);
+  const loadingStyle = document.createElement("style");
+  loadingStyle.textContent = `body.dashboard-pending main,body.dashboard-pending #stock-detail-page,body.dashboard-pending #financial-prototype{display:none!important}#dashboard-loading:not([hidden]){max-width:1460px;margin:24px auto;padding:32px 22px;color:#60778c}#dashboard-loading[data-error=true]{color:#b73535}`;
+  document.head.append(loadingStyle);
+  function pendingOverview(message, failed = false) {
+    document.body.classList.add("dashboard-pending");
+    loading.hidden = false;
+    loading.dataset.error = String(failed);
+    loading.replaceChildren(document.createTextNode(message));
+    if (failed) {
+      const retry = document.createElement("button");
+      retry.textContent = "重试"; retry.onclick = () => loadOverview(); loading.append(" ", retry);
+    }
+    const nav = document.querySelector(".dd-navigation");
+    if (nav) { nav.hidden = false; nav.inert = true; }
+  }
+  function readyOverview() {
+    document.body.classList.remove("dashboard-pending"); loading.hidden = true;
+    const nav = document.querySelector(".dd-navigation"); if (nav) nav.inert = false;
+  }
+
   const numberOr = (value, fallback = null) => {
     if (value === null || value === undefined || value === "") return fallback;
     const parsed = Number(value);
@@ -110,11 +135,11 @@
     if (!meta) return;
     const badge = document.createElement("span");
     badge.id = "dashboard-source";
-    badge.className = "source-pill " + (source === "api" ? "api" : source === "error" ? "error" : "mock");
+    badge.className = "source-pill " + (source === "api" ? "api" : source === "error" ? "error" : source === "loading" ? "loading" : "mock");
     badge.textContent = message;
     badge.title = source === "api"
       ? "数据来自已鉴权的 Supabase Edge API"
-      : "未配置 API 或认证信息时使用内嵌 Mock，便于本地预览";
+      : source === "mock" ? "本地演示数据" : "正在读取已鉴权的正式数据";
     const navigation = meta.querySelector(".dd-navigation");
     const parts = navigation ? [navigation] : [];
     if (source !== "api") parts.push(badge);
@@ -980,7 +1005,7 @@
   runtimeState.saveAllocation = saveAllocation;
 
   const rangeKey = months => ({3:"3m",6:"6m",12:"1y",36:"3y",60:"5y"})[months] || "1y";
-  const detailRequestKey = (asset, months, section = "history") => `${runtimeState.version}:${asset.code}:${section}:${rangeKey(months)}:${section === "fundamentals" ? runtimeState.reviewRevision : ""}`;
+  const detailRequestKey = (asset, months, section = "history") => `${runtimeState.version}:${asset.code}:${section}:${rangeKey(months)}:${section !== "history" ? runtimeState.reviewRevision : ""}`;
   const hasLoadedDetailRange = (asset, months = detailRange) => runtimeState.historyRanges.get(asset.code) === rangeKey(months);
   const isDetailLoading = (asset, months = detailRange) => {
     const key = detailRequestKey(asset, months);
@@ -994,12 +1019,12 @@
       // Assessment periods never replace the latest disclosed report period.
       asset.change = detail.fundamental_assessment.main_risk || asset.change;
     }
-    asset.financialFacts = detail.financial_facts || [];
+    if (Object.hasOwn(detail,"financial_facts")) asset.financialFacts = detail.financial_facts || [];
     asset.quarterly = detail.quarterly || null;
     asset.annual = detail.annual || null;
-    asset.dividendEvents = detail.dividend_events || [];
-    asset.industryMetrics = detail.industry_metrics || [];
-    asset.sources = detail.sources || [];
+    if (Object.hasOwn(detail,"dividend_events")) asset.dividendEvents = detail.dividend_events || [];
+    if (Object.hasOwn(detail,"industry_metrics")) asset.industryMetrics = detail.industry_metrics || [];
+    if (Object.hasOwn(detail,"sources")) asset.sources = detail.sources || [];
   }
   function abortDetailReads(keepCode=null){
     const prefix=keepCode?runtimeState.version+':'+keepCode+':':null;
@@ -1014,9 +1039,9 @@
   }
   async function loadAssetDetail(asset, months, section = "history") {
     if (runtimeState.source !== "api") return;
-    const key = detailRequestKey(asset, section === "fundamentals" ? 12 : months, section);
+    const key = detailRequestKey(asset, section !== "history" ? 12 : months, section);
     if (runtimeState.detailRequests.has(key)) return runtimeState.detailRequests.get(key);
-    if (section === "fundamentals" && runtimeState.fundamentalDetails.has(key)) {
+    if (section !== "history" && runtimeState.fundamentalDetails.has(key)) {
       applyFundamentalDetail(asset, runtimeState.fundamentalDetails.get(key));
       return;
     }
@@ -1028,9 +1053,9 @@
     const version = runtimeState.version;
     const reviewRevision = runtimeState.reviewRevision;
     const controller=new AbortController();runtimeState.detailControllers.set(key,controller);
-    const request = (stocks.includes(asset)?waitForDetailSelection(controller.signal):Promise.resolve()).then(()=>apiFetch(`/asset/${encodeURIComponent(asset.code)}?range=${rangeKey(months)}&section=${section}&version=${encodeURIComponent(version || "")}`,{signal:controller.signal}))
+    const request = (stocks.includes(asset)?waitForDetailSelection(controller.signal):Promise.resolve()).then(()=>apiFetch(`/asset/${encodeURIComponent(asset.code)}?range=${rangeKey(months)}&section=${section === "published" ? "fundamentals&view=published" : section}&version=${encodeURIComponent(version || "")}`,{signal:controller.signal}))
       .then(detail => {
-        if (version !== runtimeState.version || (section === "fundamentals" && reviewRevision !== runtimeState.reviewRevision)) return;
+        if (version !== runtimeState.version || (section !== "history" && reviewRevision !== runtimeState.reviewRevision)) return;
         runtimeState.detailErrors.delete(key);
         if (section === "history") {
           runtimeState.historyCache.set(key, detail);
@@ -1079,7 +1104,7 @@
     const annualScroll = document.querySelector("#pane-annual .av-table")?.scrollLeft || 0;
     const template = document.createElement("div");
     template.innerHTML = stockDetail(asset);
-    for (const selector of ["#pane-annual", "#pane-quarter", "#pane-source"]) {
+    for (const selector of (section === "published" ? ["#pane-annual", "#pane-quarter"] : ["#pane-source"])) {
       const current = document.querySelector(`#detail-content ${selector}`);
       const updated = template.querySelector(selector);
       if (current && updated) current.replaceChildren(...updated.childNodes);
@@ -1125,8 +1150,8 @@
           document.querySelector("#price-chart")?.before(button);
         }
       }
-      else document.querySelectorAll("#pane-annual, #pane-quarter, #pane-source").forEach(pane => {
-        pane.innerHTML = '<div class="data-missing">基本面加载失败 <button data-detail-retry="fundamentals">重试</button></div>';
+      else document.querySelectorAll(section === "published" ? "#pane-annual, #pane-quarter" : "#pane-source").forEach(pane => {
+        pane.innerHTML = `<div class="data-missing">基本面加载失败 <button data-detail-retry="${section}">重试</button></div>`;
       });
       console.warn("详情区域加载失败：", error);
     });
@@ -1155,11 +1180,12 @@
     if (type === "stock") window.TrendAnnual.activate(document.querySelector("#pane-annual"), asset);
     const generation = ++detailGeneration;
     if (type === "stock" && runtimeState.permissions.has("view_fundamentals")) {
-      const key = detailRequestKey(asset, 12, "fundamentals");
-      if (!runtimeState.fundamentalDetails.has(key)) document.querySelectorAll("#pane-annual, #pane-quarter, #pane-source").forEach(pane => {
+      const section = document.querySelector(".modal-tab.active")?.dataset.pane === "source" ? "fundamentals" : "published";
+      const key = detailRequestKey(asset, 12, section);
+      if (!runtimeState.fundamentalDetails.has(key)) document.querySelectorAll(section === "published" ? "#pane-annual, #pane-quarter" : "#pane-source").forEach(pane => {
         pane.innerHTML = '<div class="data-missing">正在加载基本面…</div>';
       });
-      requestDetailSection(asset, type, "fundamentals", generation);
+      requestDetailSection(asset, type, section, generation);
     }
     requestDetailSection(asset, type, "history", generation);
   };
@@ -1171,13 +1197,24 @@
   }, true);
   window.addEventListener("resize", () => {closeOverviewDisclosure();document.querySelector("#dashboard-chart-tooltip")?.remove();redrawActivePriceChart();});
   document.addEventListener("click", event => {
-    if (event.target.closest(".modal-tab")) closeOverviewDisclosure();
+    const tab = event.target.closest(".modal-tab");
+    if (tab) {
+      closeOverviewDisclosure();
+      if (detailType === "stock" && runtimeState.source === "api") {
+        const asset = stocks[detailIndex];
+        const section = tab.dataset.pane === "source" ? "fundamentals" : "published";
+        if (section === "fundamentals" && !runtimeState.fundamentalDetails.has(detailRequestKey(asset,12,section))) {
+          document.querySelector("#pane-source").innerHTML = '<div class="data-missing">正在加载来源…</div>';
+        }
+        requestDetailSection(asset, "stock", section, detailGeneration);
+      }
+    }
     const retry = event.target.closest("[data-detail-retry]");
     if (!retry) return;
     if (retry.dataset.detailRefresh === "true") { retry.disabled = true; loadOverview(); return; }
     const asset = (detailType === "index" ? indices : stocks)[detailIndex];
-    if (retry.dataset.detailRetry === "fundamentals") {
-      document.querySelectorAll("#pane-annual, #pane-quarter, #pane-source").forEach(pane => {
+    if (retry.dataset.detailRetry !== "history") {
+      document.querySelectorAll(retry.dataset.detailRetry === "published" ? "#pane-annual, #pane-quarter" : "#pane-source").forEach(pane => {
         pane.innerHTML = '<div class="data-missing">正在加载基本面…</div>';
       });
     } else retry.textContent = "正在重试…";
@@ -1459,12 +1496,11 @@
   });
 
   async function loadOverview() {
-    // Authentication may intentionally wait for the user at the login gate.
-    // Keep the visible Mock state truthful instead of leaving the bootstrap
-    // placeholder in the header while that promise is pending.
-    setSourceStatus("mock", "本地 Mock · 登录后读取生产数据");
+    const initial = runtimeState.source !== "api";
+    if (initial) pendingOverview("正在加载最新数据…");
+    setSourceStatus(initial ? "loading" : "api", "正在加载最新数据…");
     runtimeState.token = await window.TrendDashboardAuth.ensureAuthenticated();
-    setSourceStatus("mock", "正在读取 Edge API…");
+    if (initial) setSourceStatus("loading", "正在加载最新数据…");
     try {
       const payload = await apiFetch("/overview");
       const activeCode = document.querySelector("#detail-modal").open && detailType === "stock" ? stocks[detailIndex]?.code : null;
@@ -1474,6 +1510,7 @@
       const suffix = issueLabels.length ? ` · ${issueLabels.join("、")} 数据延迟` : "";
       setSourceStatus("api", `Edge API · 版本 ${String(payload.version || "—").slice(0, 8)}${suffix}`, payload.generated_at);
       renderAll();
+      readyOverview();
       if (activeCode) {
         const activeIndex = stocks.findIndex(item => item.code === activeCode);
         if (activeIndex >= 0) openDetail("stock", activeIndex);
@@ -1485,8 +1522,8 @@
         window.TrendDashboardAuth.clearSession();
         window.TrendDashboardAuth.showGate("登录已失效，请重新登录。");
       }
-      setSourceStatus("error", `API 不可用，已回退 Mock：${error.message}`);
-      renderAll();
+      setSourceStatus("error", `最新数据加载失败：${error.message}`);
+      if (initial) pendingOverview("最新数据加载失败，请重试。", true);
     }
   }
 
@@ -1505,8 +1542,9 @@
   window.TrendDashboardRuntime = {refresh:loadOverview, request:apiFetch, comparisonContext:()=>({version:runtimeState.version,stocks:stocks,source:runtimeState.source})};
   window.addEventListener("trend-dashboard-authenticated", () => loadOverview());
   window.addEventListener("trend-dashboard-signed-out", () => {
-    runtimeState.source = "mock";
-    setSourceStatus("mock", "已退出 · 本地 Mock");
+    runtimeState.source = "loading";
+    pendingOverview("登录后加载最新数据…");
+    setSourceStatus("loading", "已退出");
   });
   bindResearchTooltips();
   let publicationInFlight=null,publicationQueued=false;
