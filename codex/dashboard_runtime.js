@@ -26,6 +26,7 @@
     historyRanges: new Map(),
     detailErrors: new Map(),
     detailRequests: new Map(),
+    detailControllers: new Map(),
     fundamentalDetails: new Map(),
     historyCache: new Map(),
     permissions: new Set(["view_dashboard", "view_fundamentals", "edit_configuration"])
@@ -938,7 +939,7 @@
     ].join("")}</div>${priceChartMarkup(asset,"index")}<div class="chart-box"><div class="chart-title"><h4>PE 与百分位历史</h4><small>${lastCaption}</small></div><div class="chart-legend"><span>PE（左轴）</span><span>PE 百分位（右轴）</span></div><canvas class="pe-canvas" id="pe-chart"></canvas></div>`;
   };
 
-  async function apiFetch(path) {
+  async function apiFetch(path, options={}) {
     const auth = window.TrendDashboardAuth;
     const token = await auth.getAccessToken();
     const key = auth.publishableKey();
@@ -946,6 +947,7 @@
     runtimeState.token = token;
     const url=new URL(runtimeState.apiBase+path);if(injected.queryRegion)url.searchParams.set('forceFunctionRegion',injected.queryRegion);
     const response = await fetch(url.toString(), {
+      signal:options.signal,
       headers: {Authorization: `Bearer ${token}`, apikey: key, Accept: "application/json"}
     });
     const body = await response.json().catch(() => ({}));
@@ -999,6 +1001,10 @@
     asset.industryMetrics = detail.industry_metrics || [];
     asset.sources = detail.sources || [];
   }
+  function abortDetailReads(keepCode=null){
+    const prefix=keepCode?runtimeState.version+':'+keepCode+':':null;
+    for(const [key,controller] of runtimeState.detailControllers){if(prefix&&key.startsWith(prefix))continue;controller.abort();runtimeState.detailControllers.delete(key);runtimeState.detailRequests.delete(key);}
+  }
   async function loadAssetDetail(asset, months, section = "history") {
     if (runtimeState.source !== "api") return;
     const key = detailRequestKey(asset, section === "fundamentals" ? 12 : months, section);
@@ -1014,7 +1020,8 @@
     }
     const version = runtimeState.version;
     const reviewRevision = runtimeState.reviewRevision;
-    const request = apiFetch(`/asset/${encodeURIComponent(asset.code)}?range=${rangeKey(months)}&section=${section}&version=${encodeURIComponent(version || "")}`)
+    const controller=new AbortController();runtimeState.detailControllers.set(key,controller);
+    const request = apiFetch(`/asset/${encodeURIComponent(asset.code)}?range=${rangeKey(months)}&section=${section}&version=${encodeURIComponent(version || "")}`,{signal:controller.signal})
       .then(detail => {
         if (version !== runtimeState.version || (section === "fundamentals" && reviewRevision !== runtimeState.reviewRevision)) return;
         runtimeState.detailErrors.delete(key);
@@ -1031,10 +1038,11 @@
         return detail;
       })
       .catch(error => {
+        if(error.name==='AbortError')return;
         runtimeState.detailErrors.set(key, error);
         throw error;
       })
-      .finally(() => runtimeState.detailRequests.delete(key));
+      .finally(() => {if(runtimeState.detailRequests.get(key)===request)runtimeState.detailRequests.delete(key);if(runtimeState.detailControllers.get(key)===controller)runtimeState.detailControllers.delete(key);});
     runtimeState.detailRequests.set(key, request);
     return request;
   }
@@ -1136,6 +1144,7 @@
     }
     const asset = (type === "index" ? indices : stocks)[Number(index)];
     if (!asset || runtimeState.source !== "api") return;
+    abortDetailReads(asset.code);
     if (type === "stock") window.TrendAnnual.activate(document.querySelector("#pane-annual"), asset);
     const generation = ++detailGeneration;
     if (type === "stock" && runtimeState.permissions.has("view_fundamentals")) {
@@ -1147,7 +1156,7 @@
     }
     requestDetailSection(asset, type, "history", generation);
   };
-  document.addEventListener("close", event => { if(event.target.id!=="detail-modal")return;detailGeneration += 1; document.querySelector("#dashboard-chart-tooltip")?.remove(); }, true);
+  document.addEventListener("close", event => { if(event.target.id!=="detail-modal")return;abortDetailReads();detailGeneration += 1; document.querySelector("#dashboard-chart-tooltip")?.remove(); }, true);
   document.addEventListener("scroll", event => {
     if (!document.querySelector("#detail-modal")?.contains(event.target) || event.target.closest(".detail-disclosure-panel")) return;
     closeOverviewDisclosure();
@@ -1493,20 +1502,24 @@
     setSourceStatus("mock", "已退出 · 本地 Mock");
   });
   bindResearchTooltips();
+  let publicationInFlight=null,publicationQueued=false;
   async function checkPublication(resuming=false) {
     if (runtimeState.source !== "api" || document.hidden || (document.querySelector("main")?.hidden && document.querySelector("#stock-research")?.hidden)) return;
+    if(publicationInFlight){publicationQueued ||= resuming;return publicationInFlight;}
     if(resuming&&publicationPacket)renderPublicationStatus(publicationPacket,true);
-    const version = runtimeState.version, token = runtimeState.token, generation = publicationGeneration, request = ++publicationRequest;
-    const stillCurrent = () => !document.hidden && !(document.querySelector("main")?.hidden && document.querySelector("#stock-research")?.hidden) && runtimeState.source === "api" && runtimeState.version === version && runtimeState.token === token && publicationGeneration === generation && publicationRequest === request;
-    try {
-      const status = await apiFetch(`/data-status?version=${encodeURIComponent(version || "")}`);
-      if (stillCurrent()) {
-        if((status.review?.revision??null)!==runtimeState.reviewRevision||(status.runtime?.current_version_id&&status.runtime.current_version_id!==runtimeState.version))await loadOverview();
-        else renderPublicationStatus(status);
-      }
-    } catch (_) {
-      if (stillCurrent() && publicationPacket) renderPublicationStatus(publicationPacket, true);
-    }
+    const version=runtimeState.version,token=runtimeState.token,generation=publicationGeneration,request=++publicationRequest;
+    const stillCurrent=()=>!document.hidden&&runtimeState.source==='api'&&runtimeState.version===version&&runtimeState.token===token&&publicationGeneration===generation&&publicationRequest===request;
+    publicationInFlight=(async()=>{
+      try{
+        const status=await apiFetch('/data-status?version='+encodeURIComponent(version||''));
+        if(stillCurrent()&&!publicationQueued){
+          if((status.review?.revision??null)!==runtimeState.reviewRevision||(status.runtime?.current_version_id&&status.runtime.current_version_id!==runtimeState.version))await loadOverview();
+          else renderPublicationStatus(status);
+        }
+      }catch(_){if(stillCurrent()&&!publicationQueued&&publicationPacket)renderPublicationStatus(publicationPacket,true);}
+      finally{publicationInFlight=null;if(publicationQueued){publicationQueued=false;queueMicrotask(()=>checkPublication(true));}}
+    })();
+    return publicationInFlight;
   }
   setInterval(()=>checkPublication(),15000);
   window.addEventListener('trend-dashboard-main-visible',()=>checkPublication(true));

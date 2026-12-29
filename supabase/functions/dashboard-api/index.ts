@@ -21,7 +21,7 @@ Deno.serve(async (request) => {
   const url = new URL(request.url);
   const authHeader = request.headers.get("Authorization");
   if (!authHeader) return json(request, { error: "unauthorized" }, 401);
-  const authorized = await authorizedClients(authHeader,traceFor(request));
+  const authorized = await authorizedClients(authHeader,traceFor(request),request.signal);
   if ("error" in authorized) return json(request, { error: authorized.error }, authorized.status);
   const { admin } = authorized;
   const permissions = new Set(["view_dashboard", "view_fundamentals", "edit_configuration"]);

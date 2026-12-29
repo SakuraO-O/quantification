@@ -72,6 +72,7 @@ try {
     await page.locator('[data-dd-page="data"]').click();
     let failure=null;try{await page.waitForFunction(prior=>(window.__trendDataPerformance?.length||0)>prior&&!document.querySelector('#financial-prototype')?.hidden,beforeRead,{timeout:90000});}catch(e){failure=e.message;}
     console.log(JSON.stringify({data_entry:kind,elapsed_ms:Date.now()-started,failure,network:network.slice(index),state:await page.evaluate(()=>({hash:location.hash,rootHidden:document.querySelector('#financial-prototype')?.hidden,message:document.querySelector('#dd-message')?.textContent,query:window.TrendDataNavigation?.getQueryState(),metrics:window.__trendDataPerformance}))}));
+    if(failure)throw new Error('Data entry did not finish');
     await page.locator('[data-research-nav]').click();
   }
   const results=[];
@@ -83,7 +84,7 @@ try {
       let failure=null;try{await page.waitForFunction(()=>document.querySelector('.nc-chart svg path[stroke-width="2"]')&&[...document.querySelectorAll('.nc-matrix tbody td')].some(c=>/[0-9]/.test(c.textContent)),{},{timeout:90000});}catch(e){failure=e.message;}
       await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
       const result={count,sample,phase,ui_ready_ms:Date.now()-started,failure,client_metric:await page.evaluate(()=>window.__trendComparisonPerformance?.at(-1)||null),network:network.slice(offset),resources:await page.evaluate(()=>performance.getEntriesByType('resource').filter(r=>r.name.includes('/compare?')).map(r=>({duration:r.duration,encoded_bytes:r.encodedBodySize,decoded_bytes:r.decodedBodySize,transfer_bytes:r.transferSize})))};
-      results.push(result);console.log(JSON.stringify({comparison_sample:result}));
+      results.push(result);console.log(JSON.stringify({comparison_sample:result}));if(failure)throw new Error('Comparison sampling stopped after failed render');
       await page.locator('[data-research-nav]').click();
     }
   }

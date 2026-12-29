@@ -318,7 +318,7 @@ test('filters assets and opens index and stock details with chart labels', async
   expect(state.unexpected).toEqual([]);
 });
 
-test('closing index and stock details stays closed when their API responses arrive', async ({ page }) => {
+test('closing index and stock details cancels pending reads and stays closed', async ({ page }) => {
   const state = await mockBackend(page, { holdDetails: true });
   await login(page);
   await expect(page.locator('#dashboard-publication-status')).toBeVisible();
@@ -327,11 +327,11 @@ test('closing index and stock details stays closed when their API responses arri
     await page.locator(`#${type}-body tr`).first().click();
     await expect(page.locator('#detail-modal')).toBeVisible();
     await expect.poll(() => state.detailGates.length).toBe(1);
+    const aborted=page.waitForEvent('requestfailed',r=>r.url().includes('/dashboard-api/asset/')&&r.url().includes('section=history'));
     await page.locator('#stock-back:visible, #detail-modal [data-close="detail-modal"]:visible').click();
     await expect(page.locator('#detail-modal')).not.toBeVisible();
-    const response = page.waitForResponse(res => res.url().includes('/dashboard-api/asset/'));
+    await aborted;
     state.detailGates.shift()();
-    await response;
     await page.waitForTimeout(50);
     await expect(page.locator('#detail-modal')).not.toBeVisible();
   }
@@ -609,16 +609,16 @@ test('late status response cannot replace a signed-out view',async({page})=>{
   await expect(page.locator('#auth-gate')).toBeVisible();
 });
 
-test('older status poll cannot overwrite a newer successful response',async({page})=>{
+test('status requests coalesce while busy and queued refresh suppresses stale response',async({page})=>{
   await page.clock.install();let release;const gate=new Promise(resolve=>release=resolve);let polls=0;
   await mockBackend(page,{statusHandler:async route=>{
     const old=++polls===1;if(old)await gate;
     return json(route,{version:'local-fixed-version-1',generated_at:'2026-10-10T10:00:00Z',publication:{label:old?'发布失败':'数据正常',tone:old?'error':'good',markets:[],details:[]}});
   }});
   await login(page);await expect(page.locator('#dashboard-publication-status')).toBeVisible();await page.clock.runFor(16000);await expect.poll(()=>polls).toBe(1);
-  await page.clock.runFor(15000);await expect.poll(()=>polls).toBe(2);
-  await expect(page.locator('.publication-status')).toHaveText('数据正常');
-  const response=page.waitForResponse(r=>r.url().includes('/data-status'));release();await response;await page.clock.runFor(20);
+  await page.clock.runFor(15000);expect(polls).toBe(1);await page.evaluate(()=>{for(let i=0;i<20;i++)window.dispatchEvent(new Event('trend-dashboard-main-visible'));});expect(polls).toBe(1);
+  await expect(page.locator('.publication-status')).not.toHaveText('发布失败');
+  const response=page.waitForResponse(r=>r.url().includes('/data-status'));release();await response;await page.clock.runFor(20);await expect.poll(()=>polls).toBe(2);
   await expect(page.locator('.publication-status')).toHaveText('数据正常');
 });
 

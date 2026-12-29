@@ -21,27 +21,34 @@ function namedKey(jsonName: string, singleName: string, legacyName: string): str
   throw new Error(`missing_supabase_key:${jsonName}`);
 }
 
-export function supabaseClients(authHeader: string, trace?:QueryTrace) {
+export function supabaseClients(authHeader: string, trace?:QueryTrace, signal?:AbortSignal) {
   const url = requiredEnv("SUPABASE_URL");
   const publishableKey = namedKey("SUPABASE_PUBLISHABLE_KEYS", "SUPABASE_PUBLISHABLE_KEY", "SUPABASE_ANON_KEY");
   const secretKey = namedKey("SUPABASE_SECRET_KEYS", "SUPABASE_SECRET_KEY", "SUPABASE_SERVICE_ROLE_KEY");
+  const scopedFetch=(input:RequestInfo|URL,init?:RequestInit)=>fetch(input,{...init,...(signal?{signal:init?.signal?AbortSignal.any([signal,init.signal]):signal}:{})});
   return {
     viewer: createClient(url, publishableKey, {
       auth: { autoRefreshToken: false, persistSession: false },
-      global: { headers: { Authorization: authHeader },...(trace?{fetch:(input:RequestInfo|URL,init?:RequestInit)=>trace.run('auth',()=>fetch(input,init))}:{}) },
+      global: { headers: { Authorization: authHeader },...(trace?{fetch:(input:RequestInfo|URL,init?:RequestInit)=>trace.run('auth',()=>scopedFetch(input,init))}:{}) },
     }),
     admin: createClient(url, secretKey, {
-      ...(trace?{global:{fetch:(input:RequestInfo|URL,init?:RequestInit)=>trace.run('db',()=>fetch(input,init))}}:{}),
+      ...(trace?{global:{fetch:(input:RequestInfo|URL,init?:RequestInit)=>trace.run('db',()=>scopedFetch(input,init))}}:{}),
       auth: { autoRefreshToken: false, persistSession: false },
     }),
   };
 }
 
-export async function authorizedClients(authHeader: string, trace?:QueryTrace) {
-  const clients = supabaseClients(authHeader,trace);
-  const { data, error } = await clients.viewer.auth.getUser();
-  if (error || !data.user) return { error: "unauthorized" as const, status: 401, ...clients };
-  return { user: data.user, ...clients };
+export async function authorizedClients(authHeader: string, trace?:QueryTrace, signal?:AbortSignal) {
+  const clients = supabaseClients(authHeader,trace,signal);
+  try {
+    const {data,error}=await clients.viewer.auth.getUser();
+    if(error||!data.user){
+      const status=Number(error?.status||0);
+      const unavailable=!!error&&(status===429||status<400||status>=500);
+      return {error:unavailable?'auth_unavailable' as const:'unauthorized' as const,status:unavailable?503:401,...clients};
+    }
+    return {user:data.user,...clients};
+  }catch(_){return {error:'auth_unavailable' as const,status:503,...clients};}
 }
 
 function normalizedOrigin(value: string): string | null {
