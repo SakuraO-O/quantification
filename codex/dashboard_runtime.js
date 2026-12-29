@@ -144,6 +144,7 @@
       name: asset.name || fallback.name || asset.symbol,
       code: asset.symbol || fallback.code,
       industry: asset.industry || asset.sector || (asset.industry_template ? templateAnchor(asset.industry_template) : ""),
+      comparisonIndustry:asset.comparison_industry||null,
       industryIsTemplate: !asset.industry && !asset.sector && !!asset.industry_template,
       date: asset.trade_date || "—",
       dataStatus: asset.data_status || "current",
@@ -1485,7 +1486,7 @@
     await loadOverview();
   }
 
-  window.TrendDashboardRuntime = {refresh:loadOverview};
+  window.TrendDashboardRuntime = {refresh:loadOverview, request:apiFetch, comparisonContext:()=>({version:runtimeState.version,stocks:stocks,source:runtimeState.source})};
   window.addEventListener("trend-dashboard-authenticated", () => loadOverview());
   window.addEventListener("trend-dashboard-signed-out", () => {
     runtimeState.source = "mock";
@@ -1493,10 +1494,10 @@
   });
   bindResearchTooltips();
   async function checkPublication(resuming=false) {
-    if (runtimeState.source !== "api" || document.hidden || document.querySelector("main")?.hidden) return;
+    if (runtimeState.source !== "api" || document.hidden || (document.querySelector("main")?.hidden && document.querySelector("#stock-research")?.hidden)) return;
     if(resuming&&publicationPacket)renderPublicationStatus(publicationPacket,true);
     const version = runtimeState.version, token = runtimeState.token, generation = publicationGeneration, request = ++publicationRequest;
-    const stillCurrent = () => !document.hidden && !document.querySelector("main")?.hidden && runtimeState.source === "api" && runtimeState.version === version && runtimeState.token === token && publicationGeneration === generation && publicationRequest === request;
+    const stillCurrent = () => !document.hidden && !(document.querySelector("main")?.hidden && document.querySelector("#stock-research")?.hidden) && runtimeState.source === "api" && runtimeState.version === version && runtimeState.token === token && publicationGeneration === generation && publicationRequest === request;
     try {
       const status = await apiFetch(`/data-status?version=${encodeURIComponent(version || "")}`);
       if (stillCurrent()) {

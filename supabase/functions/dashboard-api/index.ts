@@ -1,3 +1,5 @@
+import {classification} from './industries.js';
+import {compare} from './compare.js';
 import {traceFor} from '../_shared/performance.ts';
 // Read-only API for the Trend Observer dashboard.
 // Deploy with: supabase functions deploy dashboard-api --no-verify-jwt
@@ -26,6 +28,19 @@ Deno.serve(async (request) => {
   const canViewFundamentals = true;
   const path = url.pathname.replace(/^.*dashboard-api/, "") || "/overview";
   const requestedVersion=url.searchParams.get('version');
+  if(path==='/compare') {
+    const symbols=(url.searchParams.get('symbols')||'').split(',');
+    if(symbols.length<2||symbols.length>6||new Set(symbols).size!==symbols.length||symbols.some(s=>!/^((sh|sz|bj)[0-9]{6})$/.test(s)))return json(request,{error:'invalid_symbols'},400);
+    const result=await admin.rpc('dashboard_read_packet',{p_version:requestedVersion,p_symbol:null,p_quarterly:true,p_allocation:false});
+    if(result.error)return json(request,{error:'dashboard_query_failed'},503);
+    if(!result.data)return json(request,{error:'dashboard_not_ready'},503);
+    const packet=result.data;
+    const visible=applyReviewInvalidations(packet.version.payload.assets||[],safeSummary(packet.review));
+    const selected=symbols.map(symbol=>visible.find((a:any)=>a.symbol===symbol&&a.asset_type==='股票'));
+    if(selected.some(a=>!a))return json(request,{error:'asset_not_found'},404);
+    try {return json(request,{version:packet.version.dashboard_version_id,review:safeSummary(packet.review),...compare(selected.map((a:any)=>({...a,comparison_industry:classification(a.symbol)})),url.searchParams)});}
+    catch(error){return json(request,{error:String((error as Error).message)},400);}
+  }
   let version:any,runtime:any,review:any,allocationPacket:any,summaryAssets:any;
   if(Deno.env.get('DASHBOARD_READ_MODE')!=='v1') {
     const symbol=path.startsWith('/asset/')?decodeURIComponent(path.slice('/asset/'.length)):null;
@@ -62,7 +77,7 @@ Deno.serve(async (request) => {
   review = safeSummary(reviewResult.data);
   }
   const payload=version.payload as Record<string,unknown>;
-  const assets = applyReviewInvalidations(Array.isArray(payload.assets) ? payload.assets as Array<Record<string, unknown>> : [], review);
+  const assets = applyReviewInvalidations(Array.isArray(payload.assets) ? payload.assets as Array<Record<string, unknown>> : [], review).map((a:any)=>({...a,comparison_industry:classification(a.symbol)}));
   const statusAssets=summaryAssets?applyReviewInvalidations(summaryAssets,review):assets;
   const marketDates = ["CN", "HK", "US"].filter(market => statusAssets.some(asset => asset.market === market)).map(market => ({
     market,

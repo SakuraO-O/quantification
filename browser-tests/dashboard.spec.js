@@ -178,6 +178,7 @@ async function mockBackend(page, options = {}) {
       return json(route, { access_token: 'local-test-token', refresh_token: 'local-test-refresh', expires_in: 3600 });
     }
     if (url.pathname === '/auth/v1/logout') return json(route, {});
+    if (url.pathname === '/functions/v1/dashboard-api/compare' && state.compareHandler) return state.compareHandler(route,url);
     if (url.pathname === '/functions/v1/dashboard-api/overview') {
       if (state.overviewNetworkError) return route.abort('failed');
       if (state.overviewStatus) return json(route, { error: 'dashboard_not_ready' }, state.overviewStatus);
@@ -194,7 +195,7 @@ async function mockBackend(page, options = {}) {
       if (state.statusHandler) return state.statusHandler(route);
       if (state.statusGate) await state.statusGate;
       if (state.statusFailure) return route.abort('failed');
-      return json(route,{version:'local-fixed-version-1',generated_at:'2026-10-10T10:00:00Z',runtime:state.runtime || null,publication:state.publication || {label:'数据正常',tone:'good',markets:[],details:[]}});
+      return json(route,{review:state.reviewSummary,version:'local-fixed-version-1',generated_at:'2026-10-10T10:00:00Z',runtime:state.runtime || null,publication:state.publication || {label:'数据正常',tone:'good',markets:[],details:[]}});
     }
     if (url.pathname.startsWith('/functions/v1/dashboard-api/asset/')) {
       if (state.historyHandler && url.searchParams.get('section') === 'history') return state.historyHandler(route, url);
@@ -232,7 +233,7 @@ async function mockBackend(page, options = {}) {
       return json(route, { allocation_type: payload.allocation_type, data_date: payload.data_date,
         version: state.writes.length, allocation: state.allocation });
     }
-    if (['/', '/dashboard_data_query.js', '/dashboard_data_query.css', '/dashboard_stock_query.js', '/dashboard_stock_query.css', '/dashboard_research.js', '/dashboard_research.css', '/dashboard_cache.js', '/dashboard_review.js', '/dashboard_review.css', '/dashboard_auth.js', '/dashboard_quarterly.js', '/dashboard_annual.js', '/dashboard_annual.css', '/dashboard_runtime.js'].includes(url.pathname)) return route.continue();
+    if (['/', '/dashboard_compare.js', '/dashboard_compare.css', '/dashboard_data_query.js', '/dashboard_data_query.css', '/dashboard_stock_query.js', '/dashboard_stock_query.css', '/dashboard_research.js', '/dashboard_research.css', '/dashboard_cache.js', '/dashboard_review.js', '/dashboard_review.css', '/dashboard_auth.js', '/dashboard_quarterly.js', '/dashboard_annual.js', '/dashboard_annual.css', '/dashboard_runtime.js'].includes(url.pathname)) return route.continue();
     state.unexpected.push(`${request.method()} ${url.pathname}`);
     return route.abort();
   });
@@ -1422,4 +1423,31 @@ test('formal data query covers ten views, single selection, clear and current-pa
  await page.locator('[data-dq-clear]').click();await expect(page.locator('#dd-year-start')).toHaveValue('');
  const download=page.waitForEvent('download');await page.locator('[data-dq-export]').click();expect((await download).suggestedFilename()).toContain('本页.csv');
  for(const width of [1440,390]){await page.setViewportSize({width,height:900});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await page.screenshot({path:testInfo.outputPath('数据查询_'+width+'.png')});}
+});
+
+ test('comparison reads one version and restores chart and table state',async({page})=>{
+ const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ const fs=require('node:fs');const {compare}=await import('data:text/javascript;base64,'+fs.readFileSync('supabase/functions/dashboard-api/compare.js').toString('base64'));
+ const stocks=[{...assets[1],symbol:'sh600900'},{...assets[1],symbol:'sh600795',name:'国电电力'}].map(a=>({...a,annual:{layout:'nonfinancial',disclosed_years:[2021,2025],years:[2021,2025],rows:{2021:{revenue:{value:100e8},roe:{value:10}},2025:{revenue:{value:146.41e8},roe:{value:14}}}}}));
+ const state=await mockBackend(page,{customAssets:[assets[0],...stocks],compareHandler:(route,url)=>{expect(url.searchParams.get('version')).toBe('local-fixed-version-1');return json(route,{version:'local-fixed-version-1',...compare(url.searchParams.get('symbols').split(',').map(s=>stocks.find(a=>a.symbol===s)),url.searchParams)});}});
+ await login(page);await expect(page.locator('main').first()).toBeVisible();await page.locator('[data-research-nav]').click();
+ await expect(page.locator('[data-watch-code]')).toHaveCount(2);
+ await page.locator('[data-watch-code]').nth(0).check();await page.locator('[data-watch-code]').nth(1).check();await page.locator('[data-native-watch-compare]').click();
+ await expect(page.locator('.nc-matrix')).toContainText('10.00');
+ const before=state.requests.filter(p=>p.includes('/dashboard-api/compare')).length;state.reviewSummary={revision:99,invalidations:[]};await page.evaluate(()=>window.dispatchEvent(new Event('trend-dashboard-main-visible')));await expect.poll(()=>state.requests.filter(p=>p.includes('/dashboard-api/compare')).length).toBeGreaterThan(before);
+ await page.locator('[data-view="table"]').click();await expect(page.locator('.nc-data')).toContainText('146.41');
+ await expect(page).toHaveURL(/view=table/);expect(state.writes).toHaveLength(0);expect(errors).toEqual([]);
+ });
+test('six-stock comparison on mobile keeps all columns and rejects seventh selection',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const fs=require('node:fs');const {compare}=await import('data:text/javascript;base64,'+fs.readFileSync('supabase/functions/dashboard-api/compare.js').toString('base64'));
+ const list=Array.from({length:7},(_,i)=>({...assets[1],symbol:'sh'+String(600900+i),name:'测试公司'+i,annual:{layout:'nonfinancial',disclosed_years:[2021,2025],years:[2021,2025],rows:{2021:{revenue:{value:100e8}},2025:{revenue:{value:(120+i)*1e8}}}}}));
+ await mockBackend(page,{customAssets:[assets[0],...list],compareHandler:(route,url)=>json(route,{version:'local-fixed-version-1',...compare(url.searchParams.get('symbols').split(',').map(s=>list.find(a=>a.symbol===s)),url.searchParams)})});
+ await login(page);await page.locator('[data-research-nav]').click();await expect(page.locator('[data-watch-code]')).toHaveCount(7);
+ for(let i=0;i<6;i++)await page.locator('[data-watch-code]').nth(i).check();
+ await page.locator('[data-watch-code]').nth(6).click();await expect(page.locator('[data-watch-code]').nth(6)).not.toBeChecked();
+ await page.locator('[data-native-watch-compare]').click();await expect(page.locator('.nc-matrix')).toContainText('测试公司5');
+ await expect(page.locator('[data-mode="difference"]')).toHaveCount(0);
+ await page.locator('[data-view="table"]').click();await expect(page.locator('.nc-data')).toContainText('125.00');
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
 });

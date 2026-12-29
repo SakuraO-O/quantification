@@ -35,6 +35,7 @@ class AnnualStockTest(unittest.TestCase):
                  fact(2025,"roe",9,"percent"), fact(2024,"roe",7,"percent")]
         data = self.build(facts,documents)
         self.assertEqual(data["years"], [2022,2023,2024,2025])
+        self.assertNotIn(2021,data["disclosed_years"])
         self.assertEqual(data["rows"]["2022"]["revenue_yoy"]["value"],25)
         self.assertIsNone(data["rows"]["2023"]["revenue"]["value"])
         self.assertIsNone(data["rows"]["2025"]["net_profit_yoy"]["value"])
@@ -91,6 +92,17 @@ class AnnualStockTest(unittest.TestCase):
         row = self.build(facts,documents,[],[{**review,"zero_confirmed":True}])["rows"]["2025"]
         self.assertEqual(row["dividend_per_share"]["value"],0)
         self.assertEqual(row["payout_ratio"]["value"],0)
+
+    def test_comparison_dividend_total_respects_complete_review(self):
+        facts = [fact(2025,"net_profit",200), fact(2025,"operating_cashflow",400), fact(2025,"capital_expenditure",100)]
+        docs = [document(2025), document(2025,"scope",{"full_year":True,"cash_dividend_conclusion":"zero"})]
+        review = {"fiscal_year":2025,"status":"complete","source_document_id":"scope","zero_confirmed":True}
+        row = self.build(facts, docs, (), [review])["rows"]["2025"]
+        self.assertEqual(row["cash_dividend_total"]["value"],0)
+        self.assertEqual(row["dividend_to_fcf"]["value"],0)
+        row = self.build(facts, docs)["rows"]["2025"]
+        self.assertIsNone(row["cash_dividend_total"]["value"])
+        self.assertIsNone(row["dividend_to_fcf"]["value"])
 
     def test_confirmed_zero_with_stock_only_distribution(self):
         facts = [fact(2025, "net_profit", 200)]

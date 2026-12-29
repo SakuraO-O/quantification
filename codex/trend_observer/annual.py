@@ -149,7 +149,8 @@ def _annual_dividend(year, events, review, documents, profit, sid, cutoff):
         payout["reason"] = "全年分红方案或查全依据尚未齐备"
     elif cash["value"] is None:
         payout["reason"] = "现金分红总额尚未核实齐备"
-    return dps, payout
+    cash["reason"] = payout["reason"] if cash["value"] is None else None
+    return dps, payout, cash
 
 
 def build_annual(asset, facts, events, documents, reviews, as_of):
@@ -261,7 +262,7 @@ def build_annual(asset, facts, events, documents, reviews, as_of):
         for key in GROWTH_METRICS:
             inputs = (row[key], previous[key])
             row[key + "_yoy"] = _ratio(*inputs, growth=True) if _comparable(*inputs) else _derived(None, inputs, "两年口径不可比")
-        row["dividend_per_share"], row["payout_ratio"] = _annual_dividend(
+        row["dividend_per_share"], row["payout_ratio"], row["cash_dividend_total"] = _annual_dividend(
             year, events, review_map.get(year), docs, row["net_profit"], sid, cutoff)
         rows[str(year)] = row
         if year == end:
@@ -273,6 +274,8 @@ def build_annual(asset, facts, events, documents, reviews, as_of):
                         current["value"] - prior["value"] if valid else None, (current, prior),
                         None if valid else "基期缺失或不可比",
                     )
+        if layout != "bank" and "free_cashflow" in row:
+            row["dividend_to_fcf"] = _ratio(row["cash_dividend_total"], row["free_cashflow"])
         previous = row
 
     for key in rows[str(end)]:
@@ -287,7 +290,7 @@ def build_annual(asset, facts, events, documents, reviews, as_of):
             "median": _derived(median(values) if values else None, cells),
             "cagr": _derived(rate, (first, last)),
         }
-    payload.update(years=years, rows=rows, latest_year=end, status="已计算")
+    payload.update(disclosed_years=sorted(y for y in disclosed_years if start <= y <= end), years=years, rows=rows, latest_year=end, status="已计算")
     for row in [*rows.values(), payload["comparison"], *payload["statistics"].values()]:
         for cell in row.values():
             if cell["value"] is not None:

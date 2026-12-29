@@ -19,7 +19,7 @@ from .supabase_store import SupabaseStore
 from .total_return import stock_three_year_returns
 
 
-PUBLICATION_CALCULATION_VERSION = CALCULATION_VERSION + ":publication-20261123:review-v1:dividend-v2:data-details-v1:priced-date-v2:stock-valuation-v1:pe-calendar-v2"
+PUBLICATION_CALCULATION_VERSION = CALCULATION_VERSION + ":publication-20261123:review-v1:dividend-v2:data-details-v1:priced-date-v2:stock-valuation-v1:pe-calendar-v2:annual-dividend-cash-v1"
 
 
 CURRENT_SIGNAL_FIELDS = (

@@ -7,6 +7,11 @@ on:
         description: "Run read-only acceptance against the deployed dashboard"
         type: boolean
         default: false
+      acceptance_scope:
+        description: "Production acceptance scope"
+        type: choice
+        options: [full, comparison]
+        default: full
   pull_request:
   push:
     branches: [main]
@@ -39,6 +44,8 @@ jobs:
           node --check codex/dashboard_review.js
           node --check codex/dashboard_data_query.js
           node --check codex/dashboard_stock_query.js
+          node --check codex/dashboard_compare.js
+          node --test tests/compare.test.mjs
 
   browser-and-edge:
     runs-on: ubuntu-latest
@@ -78,7 +85,7 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
-        run: node scripts/verify_dashboard_production.mjs
+        run: node scripts/verify_${{ inputs.acceptance_scope == 'comparison' && 'comparison' || 'dashboard' }}_production.mjs
 
   postgres-concurrency:
     runs-on: ubuntu-latest
