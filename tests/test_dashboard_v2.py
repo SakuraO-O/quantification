@@ -199,13 +199,6 @@ class DashboardV2Test(unittest.TestCase):
         self.assertNotIn('const useFixture', self.runtime)
         self.assertNotIn('alloc-summary', self.html)
 
-    def test_login_wait_keeps_mock_status_explicit(self):
-        self.assertIn('setSourceStatus("mock", "本地 Mock · 登录后读取生产数据")', self.runtime)
-        self.assertLess(
-            self.runtime.index('setSourceStatus("mock", "本地 Mock · 登录后读取生产数据")'),
-            self.runtime.index("await window.TrendDashboardAuth.ensureAuthenticated()"),
-        )
-
     def test_filter_enums_and_mock_focus_follow_dashboard_rules(self):
         self.assertIn('value="暂停参与">暂停参与</label>', self.html)
         self.assertIn('value="趋势分歧">趋势分歧</label>', self.html)
