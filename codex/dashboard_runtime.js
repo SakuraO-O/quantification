@@ -1416,7 +1416,7 @@
           : `<div class="chart-tooltip-row"><span>${escapeHtml(label)}</span><span>${escapeHtml(value)}</span></div>`;
       }).join("");
       const stockPage = canvas.closest(".stock-page-panel");
-      showTooltip({tooltipId, host: stockPage ? document.body : canvas.closest("dialog") || document.body, html, event, follow: Boolean(stockPage)});
+      showTooltip({tooltipId, host: stockPage ? document.body : canvas.closest("dialog[open]") || canvas.closest("dialog") || document.body, html, event, follow: Boolean(stockPage)});
     };
   }
 
