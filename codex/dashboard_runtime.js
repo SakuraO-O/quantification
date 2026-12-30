@@ -1359,7 +1359,23 @@
     });
   };
 
-  function showTooltip({tooltipId, host, html, event}) {
+  function positionChartTooltip(tooltip, clientX, clientY, dialog = null) {
+    const margin = 8, gap = 12;
+    const width = document.documentElement.clientWidth, height = document.documentElement.clientHeight;
+    const viewport = {left: 0, top: 0, right: width, bottom: height};
+    const owner = dialog?.getBoundingClientRect() || viewport;
+    const box = tooltip.getBoundingClientRect();
+    const position = (point, size, start, end, limit) => {
+      const min = Math.max(0, start) + margin, max = Math.min(limit, end) - margin - size;
+      if (max < min) return Math.max(margin, Math.min(point + gap, limit - margin - size));
+      const preferred = point + gap <= max ? point + gap : point - gap - size;
+      return Math.max(min, Math.min(preferred, max));
+    };
+    tooltip.style.left = position(clientX, box.width, owner.left, owner.right, width) + "px";
+    tooltip.style.top = position(clientY, box.height, owner.top, owner.bottom, height) + "px";
+  }
+
+  function showTooltip({tooltipId, host, html, event, follow = false}) {
     let tooltip = document.querySelector(`#${tooltipId}`);
     if (!tooltip) {
       tooltip = document.createElement("div");
@@ -1371,6 +1387,11 @@
     // to document.body sit below it, so mount each tooltip in its owning dialog.
     if (tooltip.parentElement !== host) host.appendChild(tooltip);
     tooltip.innerHTML = html;
+    tooltip.classList.toggle("chart-tooltip-follow", follow);
+    if (follow) {
+      positionChartTooltip(tooltip, event.clientX, event.clientY, host.closest("dialog"));
+      return;
+    }
     tooltip.style.visibility = "hidden";
     tooltip.style.left = "0px";
     tooltip.style.top = "0px";
@@ -1394,7 +1415,8 @@
           ? `<strong>${escapeHtml(label)}：${escapeHtml(value)}</strong>`
           : `<div class="chart-tooltip-row"><span>${escapeHtml(label)}</span><span>${escapeHtml(value)}</span></div>`;
       }).join("");
-      showTooltip({tooltipId, host: canvas.closest(".stock-page-panel") ? document.body : canvas.closest("dialog[open]") || canvas.closest("dialog") || document.body, html, event});
+      const stockPage = canvas.closest(".stock-page-panel");
+      showTooltip({tooltipId, host: stockPage ? document.body : canvas.closest("dialog") || document.body, html, event, follow: Boolean(stockPage)});
     };
   }
 
@@ -1539,7 +1561,7 @@
     await loadOverview();
   }
 
-  window.TrendDashboardRuntime = {refresh:loadOverview, request:apiFetch, comparisonContext:()=>({version:runtimeState.version,stocks:stocks,source:runtimeState.source})};
+  window.TrendDashboardRuntime = {positionChartTooltip, refresh:loadOverview, request:apiFetch, comparisonContext:()=>({version:runtimeState.version,stocks:stocks,source:runtimeState.source})};
   window.addEventListener("trend-dashboard-authenticated", () => loadOverview());
   window.addEventListener("trend-dashboard-signed-out", () => {
     runtimeState.source = "loading";

@@ -1461,6 +1461,24 @@ test('six-stock comparison on mobile keeps all columns and rejects seventh selec
  await page.locator('[data-watch-code]').nth(6).click();await expect(page.locator('[data-watch-code]').nth(6)).not.toBeChecked();
  await page.locator('[data-native-watch-compare]').click();await expect(page.locator('.nc-matrix')).toContainText('测试公司5');
  await expect(page.locator('[data-mode="difference"]')).toHaveCount(0);
+ const chart=page.locator('#nc-chart-2 svg'),tip=page.locator('#nc-chart-2 .nc-chart-tip');
+ await expect(chart.locator('.nc-year-cursor')).toBeAttached();
+ await chart.scrollIntoViewIfNeeded();
+ await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ const bounds=await chart.boundingBox(),pointer={x:bounds.x+bounds.width-5,y:bounds.y+60};
+ await page.mouse.move(pointer.x,pointer.y);
+ await expect(tip).toBeVisible();await expect(tip).toContainText('2025年');
+ await expect(tip).toContainText('测试公司0');await expect(tip).not.toContainText('测试公司5');
+ await expect(tip).toHaveCSS('white-space','nowrap');
+ const box=await tip.boundingBox();expect(box.x).toBeGreaterThanOrEqual(8);expect(box.x+box.width).toBeLessThan(pointer.x);
+ expect(box.y).toBeGreaterThanOrEqual(8);expect(box.y+box.height).toBeLessThanOrEqual(836);
+ await page.mouse.move(pointer.x,pointer.y+20);
+ await expect.poll(async()=>(await tip.boundingBox())?.y).toBeCloseTo(box.y+20,0);
+ await page.mouse.move(0,0);await expect(tip).toBeHidden();
+ await chart.focus();await page.keyboard.press('Home');
+ await expect(tip).toContainText('2021年');await expect(tip).toBeVisible();
+ await page.keyboard.press('Escape');await expect(tip).toBeHidden();
+
  await page.locator('[data-view="table"]').click();await expect(page.locator('.nc-data')).toContainText('125.00');
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
 });

@@ -147,14 +147,13 @@
         const index=Math.max(0,Math.min(years.length-1,Math.floor((event.clientX-canvas.getBoundingClientRect().left-left)/step)));
         const tip = tooltip(pane);
         delete tip.dataset.target;
+        tip.classList.add("chart-tooltip-follow");
         tip.replaceChildren();
         for(const label of [years[index]+'年',...list.map(s=>s.label+'：'+(Number.isFinite(s.values[index])?format(s.values[index], s.unit||unit)+' '+(s.unit||unit):'—'))]){
           const line=document.createElement('div');line.textContent=label;tip.append(line);
         }
         tip.hidden=false;
-        const bounds=pane.closest('dialog')?.getBoundingClientRect() || {left:0,top:0,right:innerWidth,bottom:innerHeight},box=tip.getBoundingClientRect();
-        tip.style.left=Math.max(bounds.left+8,Math.min(event.clientX+12,bounds.right-box.width-8))+'px';
-        tip.style.top=Math.max(bounds.top+8,Math.min(event.clientY+12,bounds.bottom-box.height-8))+'px';
+        window.TrendDashboardRuntime.positionChartTooltip(tip, event.clientX, event.clientY, canvas.closest("dialog"));
       };
       canvas.onpointerenter = canvas.onpointermove;
       canvas.onpointerleave = () => hideTip(pane);
@@ -169,6 +168,7 @@
       hideTip(pane);
       return;
     }
+    tip.classList.remove("chart-tooltip-follow");
     tip.dataset.target = key + year;
     const list = entry.sources.map(source => {
       const url = /^https?:\/\//i.test(source.url || "") ? source.url : "";
