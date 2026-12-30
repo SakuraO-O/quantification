@@ -307,6 +307,14 @@ class QuarterlyTest(unittest.TestCase):
         self.assertEqual(import_quarterly_evidence(store, with_basis, fetch_document=lambda _url: raw)["dividends"], 1)
         self.assertEqual(import_quarterly_evidence(store, with_basis, fetch_document=lambda _url: raw)["dividends"], 0)
         self.assertEqual(next(row for row in store.tables["dividend_events"] if row["is_current"])["share_basis_date"], "2026-06-20")
+        current_event = next(row for row in store.tables["dividend_events"] if row["is_current"])
+        current_event["bonus_shares_per_share"] = None
+        self.assertEqual(import_quarterly_evidence(store, with_basis, fetch_document=lambda _url: raw)["dividends"], 1)
+        current_event = next(row for row in store.tables["dividend_events"] if row["is_current"])
+        current_event["verification_status"] = "candidate"
+        amount_only = dict(with_basis, year_reviews=[])
+        self.assertEqual(import_quarterly_evidence(store, amount_only, fetch_document=lambda _url: raw)["dividends"], 1)
+        self.assertEqual(import_quarterly_evidence(store, with_basis, fetch_document=lambda _url: raw)["dividends"], 0)
         result = build_quarterly(store.tables["financial_facts"], store.tables["dividend_events"],
                                  store.tables["source_documents"], store.tables["dividend_year_reviews"])
         self.assertEqual(result["dividends"]["2025"]["payout_ratio"], 50)

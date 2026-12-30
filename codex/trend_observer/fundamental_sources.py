@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import math
+import re
 import signal
 import threading
 from typing import Any, Callable
@@ -98,6 +99,20 @@ def _number(value: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return None if math.isnan(result) or math.isinf(result) else result
+
+
+def _share_only_distribution(description, bonus, transfer):
+    """Parse an explicit, complete Eastmoney non-cash distribution description."""
+    match = re.fullmatch(r"10(?:送(?P<bonus>[0-9]+(?:\.[0-9]+)?))?(?:转(?P<transfer>[0-9]+(?:\.[0-9]+)?))?",
+                         str(description).strip())
+    if match is None:
+        return None
+    amounts = tuple(float(match.group(key) or 0) for key in ("bonus", "transfer"))
+    if (not all(math.isfinite(amount) for amount in amounts) or not any(amounts)
+            or any(actual is not None and actual != expected
+                   for actual, expected in zip((bonus, transfer), amounts))):
+        return None
+    return amounts
 
 
 def _market_suffix(asset: dict) -> str:
@@ -407,7 +422,12 @@ class FundamentalSynchronizer:
             ex_date = _date(raw.get("除权除息日"))
             fiscal_year = report_period.year
             if cash_per_ten is None:
-                raise ValueError("来源未提供现金金额，不能将缺失当作零分红；保留既有事实")
+                description = raw.get("现金分红-现金分红比例描述")
+                share_only = _share_only_distribution(description, bonus_per_ten, transfer_per_ten)
+                if share_only is None:
+                    raise ValueError(f"来源未提供现金金额且无明确纯送转说明：{report_period}，保留既有事实")
+                bonus_per_ten, transfer_per_ten = share_only
+                cash_per_ten = 0
             cash_per_share = float(Decimal(str(cash_per_ten)) / 10)
             code = _stock_code(asset)
             record_id = f"{code}:{report_period.isoformat()}:{ex_date or 'unannounced'}:{stage}"

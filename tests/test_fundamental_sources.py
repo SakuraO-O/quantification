@@ -383,6 +383,25 @@ class FundamentalSourceTest(unittest.TestCase):
         self.assertEqual(sync.sync_asset(asset, today=date(2026, 7, 19), force=True).status, "failed")
         self.assertEqual(store.tables["dividend_events"], [])
 
+    def test_explicit_share_only_description_recovers_missing_cash(self):
+        asset = next(item for item in active_assets() if item["symbol"] == "sh600900")
+        dividends = dividend_frame()
+        dividends.loc[0, "现金分红-现金分红比例"] = float("nan")
+        dividends.loc[0, "送转股份-送股比例"] = float("nan")
+        dividends.loc[0, "送转股份-转股比例"] = 3
+        dividends.loc[0, "现金分红-现金分红比例描述"] = "10转3.00"
+        store = MemoryStore()
+        sync = FundamentalSynchronizer(store)
+        self.assertEqual(sync._write_dividends(asset, dividends), (1, 1))
+        row = store.tables["dividend_events"][0]
+        self.assertEqual((row["cash_dividend_per_share"], row["bonus_shares_per_share"],
+                          row["transfer_shares_per_share"]), (0, 0, .3))
+        self.assertEqual(row["verification_status"], "candidate")
+        for description in ("", "10转2.00", "10转3.00派1.00"):
+            dividends.loc[0, "现金分红-现金分红比例描述"] = description
+            with self.assertRaisesRegex(ValueError, "无明确纯送转说明"):
+                sync._write_dividends(asset, dividends)
+
     def test_all_failed_run_is_marked_partial_for_cli_to_surface(self):
         store = MemoryStore()
         sync = FundamentalSynchronizer(store, FundamentalSource(

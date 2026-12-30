@@ -9,6 +9,8 @@ from __future__ import annotations
 from datetime import date, datetime
 import math
 
+from .dividends import dividend_field_verified
+
 
 MAX_START_LAG_DAYS = 15
 MAX_OBSERVATION_GAP_DAYS = 20
@@ -69,7 +71,10 @@ def stock_three_year_returns(market_rows: list[dict], dividend_rows: list[dict],
         "total_return_3y_method": "tax_before_dividend_reinvested_on_ex_date",
     }
     end = _day(end_date)
-    if end is None or not dividend_history_current:
+    if end is None:
+        return output
+    if not dividend_history_current:
+        output["total_return_3y_issue"] = "分红来源未完成近期同步核对"
         return output
     target = _three_years_ago(end)
     rows = sorted(((day, row) for row in market_rows if (day := _day(row.get("trade_date"))) and day <= end),
@@ -92,12 +97,13 @@ def stock_three_year_returns(market_rows: list[dict], dividend_rows: list[dict],
 
     events: dict[date, dict] = {}
     for event in dividend_rows:
-        if event.get("event_stage") != "implemented":
+        if (event.get("event_stage") != "implemented" or event.get("is_current") is False
+                or event.get("superseded_by_plan_key")):
             continue
         ex_date = _day(event.get("ex_date"))
         announcement = _day(event.get("announcement_date"))
         if ex_date is None:
-            if announcement and start < announcement <= end:
+            if announcement is None or announcement <= end:
                 output["total_return_3y_issue"] = "已实施权益事件缺少除权除息日"
                 return output
             continue
@@ -110,6 +116,9 @@ def stock_three_year_returns(market_rows: list[dict], dividend_rows: list[dict],
             "cash_dividend_per_share", "bonus_shares_per_share", "transfer_shares_per_share"
         )):
             output["total_return_3y_issue"] = "分红或送转股比例未完整回填"
+            return output
+        if event.get("verification_status") != "verified" or not dividend_field_verified(event, "amount"):
+            output["total_return_3y_issue"] = "近三年已实施权益事件尚未核实"
             return output
         events[ex_date] = event
     if not set(events).issubset({day for day, _ in path}):

@@ -51,7 +51,7 @@ class DashboardPublisher:
     def _dividend_events(self, sid: str) -> list[dict]:
         return self.store.select(
             "dividend_events",
-            select="fiscal_year,report_period,cash_dividend_per_share,announcement_date,announcement_id,event_stage,ex_date,bonus_shares_per_share,transfer_shares_per_share,verification_status",
+            select="fiscal_year,report_period,cash_dividend_per_share,announcement_date,announcement_id,event_stage,ex_date,bonus_shares_per_share,transfer_shares_per_share,verification_status,review_data,is_current,superseded_by_plan_key",
             filters={"security_id": f"eq.{sid}", "report_period": "not.is.null", "is_current": "eq.true"},
         )
 
@@ -334,11 +334,6 @@ class DashboardPublisher:
                 record["price_reference_close"] = (original_signal or {}).get("close")
                 if signal.get("data_status") == "current" or signal.get("price_available"):
                     verified = self._dividend_history_current(asset, signal["trade_date"])
-                    by_year: dict[int, set[str]] = {}
-                    for event in dividends:
-                        by_year.setdefault(int(event["fiscal_year"]), set()).add(event.get("verification_status") or "candidate")
-                    if any(len(statuses) > 1 for statuses in by_year.values()):
-                        verified = False
                     record |= self._published_dividends(asset, record, signal)
                     record |= stock_three_year_returns(
                         self.store.history(asset["security_id"]), dividends, signal["trade_date"],
