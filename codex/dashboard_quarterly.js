@@ -119,7 +119,7 @@ window.TrendQuarterly = (() => {
       return;
     }
     const host = target.closest(".stock-page-panel") ? document.body : target.closest("dialog") || document.body;
-    const visibleTip = tip || Object.assign(document.createElement("div"), {id:"quarter-tooltip", className:"chart-tooltip"});
+    const visibleTip = tip || Object.assign(document.createElement("div"), {id:"quarter-tooltip", className:"chart-tooltip chart-tooltip-follow"});
     if (visibleTip.parentElement !== host) host.appendChild(visibleTip);
     if (target !== activeTarget) {
       activeTarget = target;
@@ -130,13 +130,8 @@ window.TrendQuarterly = (() => {
         return row;
       }));
     }
-    visibleTip.style.visibility = "hidden";
     visibleTip.hidden = false;
-    visibleTip.style.left = `${Math.max(8, event.clientX + 334 > innerWidth ? event.clientX - 334 : event.clientX + 14)}px`;
-    const bounds = visibleTip.getBoundingClientRect();
-    visibleTip.style.left = `${Math.max(8, Math.min(event.clientX + 14, innerWidth - bounds.width - 8))}px`;
-    visibleTip.style.top = `${Math.max(8, Math.min(event.clientY + 14, innerHeight - bounds.height - 8))}px`;
-    visibleTip.style.visibility = "visible";
+    window.TrendDashboardRuntime.positionChartTooltip(visibleTip, event.clientX, event.clientY, host.closest("dialog"));
   });
   const hideTooltip = () => {
     const tip = document.querySelector("#quarter-tooltip");

@@ -183,7 +183,19 @@ test('mobile picker traps focus, isolates background and restores focus without 
 });
 
 
-test('annual chart tooltip stays in viewport without a dialog ancestor or runtime errors',async({page})=>{
- const errors=[];page.on('pageerror',error=>errors.push(error.message));await page.setViewportSize({width:1149,height:769});await setup(page);const canvas=page.locator('#pane-annual canvas').first();await canvas.hover({position:{x:80,y:55}});await expect(page.locator('#pane-annual .av-tip')).toBeVisible();
- const box=await page.locator('#pane-annual .av-tip').boundingBox();expect(box.x).toBeGreaterThanOrEqual(0);expect(box.y).toBeGreaterThanOrEqual(0);expect(box.x+box.width).toBeLessThanOrEqual(1149);expect(box.y+box.height).toBeLessThanOrEqual(769);expect(errors).toEqual([]);await page.screenshot({path:evidence+'/年度_提示层.png'});
+test('annual chart tooltip stays on one line per value and flips at the viewport edge',async({page})=>{
+ const errors=[];page.on('pageerror',error=>errors.push(error.message));
+ await page.setViewportSize({width:390,height:769});await setup(page);
+ const canvas=page.locator('#pane-annual canvas').first();
+ await canvas.scrollIntoViewIfNeeded();
+ await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ const chart=await canvas.boundingBox(),pointerX=chart.x+chart.width-5;
+ await page.mouse.move(pointerX,chart.y+55);
+ const tip=page.locator('#pane-annual .av-tip');await expect(tip).toBeVisible();
+ await expect(tip).toHaveCSS('white-space','nowrap');
+ const box=await tip.boundingBox();expect(box.x).toBeGreaterThanOrEqual(8);expect(box.y).toBeGreaterThanOrEqual(8);
+ expect(box.x+box.width).toBeLessThan(pointerX);expect(box.y+box.height).toBeLessThanOrEqual(761);
+ expect(await tip.locator('div').evaluateAll(rows=>rows.every(row=>row.scrollWidth<=row.clientWidth+1))).toBe(true);
+ await page.mouse.move(0,0);await expect(tip).toBeHidden();
+ expect(errors).toEqual([]);
 });
