@@ -24,7 +24,7 @@ def bars(raw_and_adjusted):
 
 def event(day, cash, *, bonus=0.0, transfer=0.0):
     return {
-        "event_stage": "implemented", "announcement_date": day.isoformat(),
+        "event_stage": "implemented", "verification_status": "verified", "announcement_date": day.isoformat(),
         "ex_date": day.isoformat(), "cash_dividend_per_share": cash,
         "bonus_shares_per_share": bonus, "transfer_shares_per_share": transfer,
     }
@@ -101,6 +101,26 @@ class StockTotalReturnTest(unittest.TestCase):
         prices = bars(lambda day: (100, 100))
         result = compute(prices, [event(date(2026, 10, 16), 5)])
         self.assertEqual(result["total_return_3y"], 0)
+
+    def test_candidate_blocks_only_inside_actual_window(self):
+        prices = bars(lambda day: (100, 100))
+        candidate = event(FIRST_EX, 0) | {"verification_status": "candidate"}
+        self.assertEqual(compute(prices, [candidate])["total_return_3y_issue"], "近三年已实施权益事件尚未核实")
+        for day in (date(2013, 6, 3), DATES[0]):
+            old = candidate | {"ex_date": day.isoformat()}
+            self.assertEqual(compute(prices, [old])["total_return_3y"], 0)
+        self.assertEqual(compute(prices, [candidate | {"ex_date": DATES[-1].isoformat()}])[
+            "total_return_3y_issue"], "近三年已实施权益事件尚未核实")
+
+    def test_missing_dates_and_unverified_amount_fail_closed(self):
+        prices = bars(lambda day: (100, 100))
+        implemented = event(FIRST_EX, 0)
+        for announcement in (None, "2023-10-08"):
+            uncertain = implemented | {"ex_date": None, "announcement_date": announcement}
+            self.assertEqual(compute(prices, [uncertain])["total_return_3y_issue"], "已实施权益事件缺少除权除息日")
+        unverified = implemented | {"review_data": {"amount_status": "candidate"}}
+        self.assertIsNone(compute(prices, [unverified])["total_return_3y"])
+        self.assertEqual(compute(prices, [unverified | {"is_current": False}])["total_return_3y"], 0)
 
     def test_short_history_or_unverified_dividends_are_not_zero(self):
         prices = bars(lambda day: (100, 100))

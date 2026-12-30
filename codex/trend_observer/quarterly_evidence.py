@@ -39,6 +39,10 @@ def _checked_amount(value: object) -> str:
     return str(amount)
 
 
+def _optional_amount(value: object) -> Decimal | None:
+    return None if value is None else Decimal(str(value))
+
+
 def _fetch_document(url: str) -> bytes:
     response = requests.get(url, timeout=(5, 30))
     response.raise_for_status()
@@ -283,7 +287,8 @@ def import_quarterly_evidence(store: SupabaseStore, manifest: dict, fetch_docume
         total_basis = dict(item["cash_total_basis"])
         if total_basis.get("participating_shares_document"):
             total_basis["participating_shares_document"] = document_ids[total_basis["participating_shares_document"]]
-        if (prior and prior["event_stage"] == item["event_stage"]
+        if (prior and prior["verification_status"] == "verified"
+                and prior["event_stage"] == item["event_stage"]
                 and Decimal(str(prior["cash_dividend_per_share"])) == Decimal(amount)
                 and prior["cash_dividend_total"] is not None
                 and Decimal(str(prior["cash_dividend_total"])) == Decimal(total)
@@ -294,8 +299,10 @@ def import_quarterly_evidence(store: SupabaseStore, manifest: dict, fetch_docume
                      (prior.get("review_data") or {}).get("cash_total_basis") == total_basis)
                 and prior.get("ex_date") == item.get("ex_date")
                 and prior.get("share_basis_date") == item.get("share_basis_date")
-                and Decimal(str(prior.get("bonus_shares_per_share") or 0)) == Decimal(str(item.get("bonus_shares_per_share") or 0))
-                and Decimal(str(prior.get("transfer_shares_per_share") or 0)) == Decimal(str(item.get("transfer_shares_per_share") or 0))
+                and _optional_amount(prior.get("bonus_shares_per_share"))
+                    == _optional_amount(item.get("bonus_shares_per_share"))
+                and _optional_amount(prior.get("transfer_shares_per_share"))
+                    == _optional_amount(item.get("transfer_shares_per_share"))
                 and prior["source_document_id"] == main_id):
             retire_candidates()
             continue
