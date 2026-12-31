@@ -360,3 +360,25 @@ a.focus-card{display:block;text-decoration:none;color:inherit;font:inherit}
  #stock-research #stock-view .filters>.btn{min-height:34px;display:flex;align-items:center;padding-block:5px;white-space:nowrap}
  #stock-research #stock-industry{grid-column:1/-1;width:100%;min-height:34px}
 }
+
+
+.quarter-bar-chart{padding-left:58px}
+.quarter-bar-chart .quarter-zero-line{left:58px}
+.quarter-axis{position:absolute;inset-block:0;pointer-events:none;left:4px;width:46px;top:0;color:#526b82;font-size:11px;text-align:right}
+.quarter-axis span{position:absolute;right:0;transform:translateY(-50%);white-space:nowrap}
+.quarter-axis span:first-child{transform:none;font-weight:600}
+.quarter-axis-text{fill:#526b82;font-size:11px}
+.quarter-chart-note,.quarter-table-hint{margin:6px 0;color:#526b82;font-size:12px}
+.quarter-matrix .quarter-missing{color:#566b81;font-weight:400;font-size:12px}
+.quarter-missing[tabindex]{text-decoration:underline dotted;text-underline-offset:3px}
+.quarter-table-scroll:focus-visible{outline:2px solid #2363b6;outline-offset:-2px}
+
+#stock-detail-page .quarter-summary .quarter-yield{display:none}
+#stock-detail-page .annual-module-nav{background:#f4f7fa;border-radius:6px;margin:6px 0}
+#stock-detail-page .annual-module-nav button{color:#234c79;text-decoration:underline;text-underline-offset:3px;background:transparent}
+
+@media(max-width:640px){
+ #stock-detail-page #pane-price .chart-controls{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:thin;max-width:100%;padding-bottom:3px}
+ #stock-detail-page #pane-price .chart-controls>*{flex:none;white-space:nowrap}
+ #stock-detail-page #pane-price .chart-control-right{display:grid;max-width:100%;gap:4px}
+}

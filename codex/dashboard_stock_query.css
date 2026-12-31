@@ -13,3 +13,23 @@
 #stock-research.sq-redesign .sq-popup footer button{min-height:30px}
 #stock-research.sq-redesign .sq-popup [data-sq-done]{background:#172b3a;border-color:#172b3a;color:white}
 @media(max-width:760px){#stock-research.sq-redesign .sq-search{flex:1 1 100%;min-width:0;order:1}#stock-research.sq-redesign .sq-anomaly{margin:0;order:2}#stock-research.sq-redesign .dq-filter-row>.dq-pill{flex:1 1 auto}#stock-research.sq-redesign .dq-actions{margin-left:auto;order:2}#stock-research.sq-redesign .dq-actions>button{font-size:12px;padding-inline:9px}}
+
+#stock-view .table-scroll{max-height:none;overscroll-behavior-inline:contain}
+#stock-view .stock-observation-table :is(th,td):first-child{position:sticky;left:0;z-index:2;background:#fff;box-shadow:1px 0 #dae4ee}
+#stock-view .stock-observation-table th:first-child{background:#f7f9fb;z-index:3}
+#stock-view .stock-observation-table tr:hover td:first-child{background:#f1f6fb}
+#stock-view .stock-observation-table td:not(:first-child){white-space:nowrap}
+#stock-view .stock-observation-table .asset-cell{white-space:nowrap}
+#stock-view .stock-state{color:#475f74;font-size:12px}
+#stock-view .stock-state-alert{color:#80450f;background:#fff2df;padding:3px 6px;border-radius:4px;font-weight:650}
+#stock-view .sort-btn::after{content:"";display:inline-block;width:5px;height:5px;margin:0 2px 2px 5px;border:solid #60778c;border-width:0 1px 1px 0;transform:rotate(45deg);opacity:.45}
+#stock-view th[aria-sort=descending] .sort-btn::after{opacity:1}
+#stock-view th[aria-sort=ascending] .sort-btn::after{transform:rotate(225deg);opacity:1}
+#stock-view .stock-scroll-hint{margin:0;padding:0 14px 6px;color:#536b82;font-size:12px}
+#stock-view .stock-selection-list{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:0 12px 8px;font-size:12px;color:#43617b}
+#stock-view .stock-selection-list[hidden]{display:none}
+
+#stock-view .stock-observation-table{width:100%;min-width:max-content;table-layout:auto}
+#stock-view .stock-observation-table :is(th,td):first-child{min-width:116px}
+#stock-research .sq-state-filter{height:36px;padding:0 8px;border:1px solid #d5dde5;border-radius:8px;background:white;color:#223e58;font:inherit;font-size:13px}
+#stock-view .stock-observation-table td.stock-empty{padding:20px 12px;text-align:left;box-shadow:none}

@@ -159,7 +159,7 @@ test('prototype layout fits desktop and narrow viewports with consistent value h
   const crowded=await page.locator('.stock-common > .metric-card').evaluateAll(list=>list.filter(el=>el.scrollWidth>el.clientWidth+1).map(el=>el.textContent));expect(crowded).toEqual([]);
   expect(await page.locator('#pane-annual .av-kpis strong').first().evaluate(el=>parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(17);
   await page.screenshot({path:evidence+`/年度_${width}.png`});
-  await page.locator('[data-pane="quarter"]').click();await expect(page.locator('#quarter-content')).not.toBeEmpty();await expect(page.locator('#stock-crumb')).toContainText('基本面—季度');await page.screenshot({path:evidence+`/季度_${width}.png`});
+  await page.locator('[data-pane="quarter"]').click();await expect(page.locator('#quarter-content')).not.toBeEmpty();await expect(page.locator('#stock-crumb')).toHaveText('/ 长江电力');await expect(page.locator('[data-pane="quarter"]')).toHaveClass(/active/);await page.screenshot({path:evidence+`/季度_${width}.png`});
   await page.locator('[data-pane="price"]').click();await expect(page.locator('#history-count')).toContainText('已加载');await page.screenshot({path:evidence+`/价格_${width}.png`});await page.locator('[data-pane="annual"]').click();
  }
  expect(errors).toEqual([]);
