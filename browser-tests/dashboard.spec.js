@@ -1324,6 +1324,12 @@ test('research route, filtered picker, keyboard, responsive drawer and history s
   await page.locator('[data-research-nav]').click();await page.locator('#stock-body tr').first().click();
   await expect(page).toHaveURL(/#research\/stock\/600900\/annual$/);
   await expect(page.locator('#stock-detail-page')).toBeVisible();
+  const pickerSpacing = await page.locator('#stock-picker').evaluate(picker => {
+    const heading = picker.querySelector('.picker-heading').getBoundingClientRect();
+    const search = picker.querySelector('#picker-search').getBoundingClientRect();
+    return search.top - heading.bottom;
+  });
+  expect(pickerSpacing).toBeCloseTo(3);
   expect(await page.locator('#detail-modal').evaluate(e=>e.matches(':modal'))).toBe(false);
   await page.locator('[data-pane="source"]').click();await page.locator('#next-detail').click();
   await expect(page).toHaveURL(/600036\/source$/);await expect(page.locator('#detail-title')).toContainText('招商银行');
