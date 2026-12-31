@@ -172,7 +172,7 @@
       industry: asset.industry || asset.sector || (asset.industry_template ? templateAnchor(asset.industry_template) : ""),
       comparisonIndustry:asset.comparison_industry||null,
       industryIsTemplate: !asset.industry && !asset.sector && !!asset.industry_template,
-      date: asset.trade_date || "—",
+      date: unavailable ? "—" : asset.trade_date || "—",
       dataStatus: asset.data_status || "current",
       dataIssue: asset.data_issue || null,
       lastValidDate: asset.last_valid_trade_date || null,
@@ -916,7 +916,7 @@
     const chip = (key,value,label,active) => `<button class="chart-chip ${active ? "active" : ""}" data-${key}="${value}" aria-pressed="${active}">${label}</button>`;
     const priceLabel = type === "stock" ? "收盘（前复权）" : "收盘";
     return `<div class="chart-box"><div class="chart-title"><h4>价格与趋势</h4><small>${type === "stock" ? (asset.priceAdjustment === "qfq" ? `前复权 · 基准日 ${escapeHtml(asset.priceBasisDate || asset.lastValidDate || asset.date)}` : "前复权口径待核对") : ""}</small></div>
-      ${asset.dataStatus === "delayed" ? `<p class="detail-warning">最后有效行情 ${escapeHtml(asset.lastValidDate || "—")}：${escapeHtml(asset.dataIssue || "行情延迟")}；当前字段留空，历史仍可查看。</p>` : ""}
+      ${asset.dataStatus === "delayed" ? `<p class="detail-warning">${escapeHtml(asset.dataIssue || "行情延迟")} · ${asset.close === null ? "暂无可用行情" : "实际行情日 " + escapeHtml(asset.date)}</p>` : ""}
       <div class="chart-control-bar"><div class="chart-controls"><span class="control-label">时间范围</span>${chartRanges.map(([v,l])=>chip("range",v,l,detailRange===v)).join("")}</div><div class="chart-control-right"><div class="chart-controls"><span class="control-label">均线</span>${chartMAs.map(([v,l])=>chip("ma",v,l,selectedMAs.has(v))).join("")}</div><div class="chart-controls"><span class="control-label">趋势带</span>${chartBands.map(([v,l])=>chip("trend-band",v,l,selectedTrendBands.has(v))).join("")}</div></div></div>
       <div class="detail-legends"><div class="chart-legend"><span><i style="background:#172b3a"></i>${priceLabel}</span>${chartMAs.filter(([key])=>selectedMAs.has(key)).map(([,label,color])=>`<span><i style="background:${color}"></i>${label}</span>`).join("")}</div><div class="trend-key">${[["上升","#9fcfb7"],["修复","#aebfe2"],["转弱","#e2c891"],["下跌","#e4aaa7"],["震荡","#cfd5da"]].map(([label,color])=>`<span><i style="background:${color}"></i>${label}</span>`).join("")}</div></div>
       <canvas id="price-chart"></canvas><p class="data-note" id="history-count"></p></div>`;

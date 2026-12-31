@@ -183,7 +183,7 @@ class DashboardV2Test(unittest.TestCase):
         self.assertNotIn("Math.abs(deviation) <=", self.runtime)
 
     def test_api_missing_conclusions_never_inherit_mock_values(self):
-        self.assertIn('date: asset.trade_date || "—"', self.runtime)
+        self.assertIn('date: unavailable ? "—" : asset.trade_date || "—"', self.runtime)
         self.assertIn('change: assessment.main_risk || "数据不足"', self.runtime)
         self.assertIn("setAllocation(payload.allocation)", self.runtime)
         self.assertIn('pairs.splice(0, pairs.length, ...publishedPairs, ...unavailablePairs)', self.runtime)

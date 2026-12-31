@@ -101,6 +101,46 @@ class V2CoreTest(unittest.TestCase):
         self.assertIn("deviation", rows["海外"])
         self.assertNotIn("deviation_percentage_points", rows["海外"])
 
+    def test_style_compass_uses_common_end_and_window_dates(self):
+        left = pd.DataFrame({"date": pd.bdate_range("2026-01-01", periods=122), "close": [100] * 121 + [110]})
+        right = left.iloc[:-1].copy()
+        result = calculate_style_compass(left, right)
+        self.assertEqual(result["as_of_date"], right.iloc[-1]["date"].date().isoformat())
+        self.assertEqual(result["score"], 0)
+        missing_start = right.drop(right.index[-21])
+        incomplete = calculate_style_compass(left, missing_start)
+        self.assertEqual(incomplete["direction"], "数据不足")
+        self.assertEqual(incomplete["return_60d_diff"], 0)
+        self.assertEqual(incomplete["return_120d_diff"], 0)
+        self.assertIsNone(calculate_style_compass(left, right.iloc[:0])["as_of_date"])
+
+    def test_compass_snapshot_reads_only_signals_from_its_common_date(self):
+        days = pd.bdate_range("2026-01-01", periods=122).strftime("%Y-%m-%d").tolist()
+
+        class Store:
+            requested = []
+
+            def history(self, sid):
+                dates = days if sid == "left" else days[:-1]
+                return [{"trade_date": day, "close": 100 if sid == "right" else 100 + i}
+                        for i, day in enumerate(dates)]
+
+            def select(self, table, *, filters, **kwargs):
+                self.requested.append((table, filters["trade_date"]))
+                if filters["security_id"] == "eq.right":
+                    return []
+                return [{"trade_date": days[-2], "calculation_version": CALCULATION_VERSION,
+                         "pe_percentile": 25, "investment_advice": "可新增"}]
+
+        store = Store()
+        compass = DashboardPublisher(store)._style_compass({
+            "沪深300": {"security_id": "left"}, "中证500": {"security_id": "right"},
+        })[-1]
+        self.assertEqual(store.requested, [("asset_daily_signals", f"eq.{days[-2]}")] * 2)
+        self.assertEqual(compass["as_of_date"], days[-2])
+        self.assertEqual(compass["left"]["pe_percentile"], 25)
+        self.assertIsNone(compass["right"]["pe_percentile"])
+
     def test_style_compass_uses_all_three_periods(self):
         left = pd.DataFrame({"date": pd.date_range("2025-01-01", periods=121), "close": list(range(100, 221))})
         right = pd.DataFrame({"date": pd.date_range("2025-01-01", periods=121), "close": [100 + index * 0.5 for index in range(121)]})

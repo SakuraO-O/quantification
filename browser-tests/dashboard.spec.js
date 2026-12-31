@@ -1430,7 +1430,7 @@ test('formal data query covers ten views, single selection, clear and current-pa
  test('comparison reads one version and restores chart and table state',async({page})=>{
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
  const fs=require('node:fs');const {compare}=await import('data:text/javascript;base64,'+fs.readFileSync('supabase/functions/dashboard-api/compare.js').toString('base64'));
- const stocks=[{...assets[1],symbol:'sh600900'},{...assets[1],symbol:'sh600795',name:'国电电力'}].map(a=>({...a,annual:{layout:'nonfinancial',disclosed_years:[2021,2025],years:[2021,2025],rows:{2021:{revenue:{value:100e8},roe:{value:10}},2025:{revenue:{value:146.41e8},roe:{value:14}}}}}));
+ const stocks=[{...assets[1],symbol:'sh600900'},{...assets[1],symbol:'sh600795',name:'国电电力'}].map(a=>({...a,comparison_industry:{code:'power',name:'电力'},annual:{layout:'nonfinancial',disclosed_years:[2021,2025],years:[2021,2025],rows:{2021:{revenue:{value:100e8},roe:{value:10}},2025:{revenue:{value:146.41e8},roe:{value:14}}}}}));
  const state=await mockBackend(page,{customAssets:[assets[0],...stocks],compareHandler:(route,url)=>{expect(url.searchParams.get('version')).toBe('local-fixed-version-1');expect(url.searchParams.get('read_schema_version')).toBe('2');return json(route,{version:'local-fixed-version-1',...compare(url.searchParams.get('symbols').split(',').map(s=>stocks.find(a=>a.symbol===s)),url.searchParams)});}});
  await login(page);await expect(page.locator('main').first()).toBeVisible();await page.locator('[data-research-nav]').click();
  await expect(page.locator('[data-watch-code]')).toHaveCount(2);
@@ -1439,6 +1439,14 @@ test('formal data query covers ten views, single selection, clear and current-pa
  const before=state.requests.filter(p=>p.includes('/dashboard-api/compare')).length;state.reviewSummary={revision:99,invalidations:[]};await page.evaluate(()=>window.dispatchEvent(new Event('trend-dashboard-main-visible')));await expect.poll(()=>state.requests.filter(p=>p.includes('/dashboard-api/compare')).length).toBeGreaterThan(before);
  await page.locator('[data-view="table"]').click();await expect(page.locator('.nc-data')).toContainText('146.41');
  await expect(page).toHaveURL(/view=table/);
+ await page.locator('[data-view="charts"]').click();
+ await page.locator('[data-module="cash"]').click();
+ await page.reload();
+ await expect(page.locator('[data-module="cash"]')).toHaveAttribute('aria-current','true');
+ await page.locator('[data-module="safety"]').click();
+ await page.goBack();
+ await expect(page.locator('[data-module="cash"]')).toHaveAttribute('aria-current','true');
+
  await expect(page.locator('[data-action=share]')).toHaveCount(0);
  await expect(page.getByRole('button',{name:'分享',exact:true})).toHaveCount(0);
  await page.locator('.nc-menu summary').click();await page.locator('[data-action=save]').click();

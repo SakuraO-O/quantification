@@ -19,9 +19,21 @@ def _return_for_window(frame: pd.DataFrame, window: int) -> float:
 def calculate_style_compass(left: pd.DataFrame, right: pd.DataFrame) -> dict:
     """Return raw evidence, score and direction for one fixed comparison pair."""
 
-    left = left.sort_values("date").reset_index(drop=True)
-    right = right.sort_values("date").reset_index(drop=True)
-    result: dict[str, float | int | str] = {}
+    def valid_closes(frame: pd.DataFrame) -> pd.Series:
+        dates = pd.to_datetime(frame["date"], errors="coerce").dt.normalize()
+        prices = pd.to_numeric(frame["close"], errors="coerce")
+        valid = dates.notna() & prices.gt(0) & prices.lt(math.inf)
+        closes = pd.Series(prices[valid].to_numpy(), index=dates[valid], name="close")
+        return closes[~closes.index.duplicated(keep="last")]
+
+    left_closes, right_closes = valid_closes(left), valid_closes(right)
+    common_dates = left_closes.index.intersection(right_closes.index)
+    cutoff = common_dates.max() if len(common_dates) else None
+    dates = left_closes.index.union(right_closes.index).sort_values()
+    dates = dates[dates <= cutoff] if cutoff is not None else dates[:0]
+    left = left_closes.reindex(dates).to_frame()
+    right = right_closes.reindex(dates).to_frame()
+    result: dict = {"as_of_date": cutoff.date().isoformat() if cutoff is not None else None}
     weighted = 0.0
     for window, weight in STYLE_WINDOWS:
         left_return = _return_for_window(left, window)
@@ -30,12 +42,12 @@ def calculate_style_compass(left: pd.DataFrame, right: pd.DataFrame) -> dict:
         result[f"return_{window}d_left"] = left_return
         result[f"return_{window}d_right"] = right_return
         result[f"return_{window}d_diff"] = diff
-        if math.isnan(diff):
-            result["score"] = None
-            result["direction"] = "数据不足"
-            result["weighted_return_diff"] = math.nan
-            return result
         weighted += diff * weight
+    if math.isnan(weighted):
+        result["score"] = None
+        result["direction"] = "数据不足"
+        result["weighted_return_diff"] = math.nan
+        return result
     score = max(-100, min(100, round(weighted * 100 * 10)))
     result["weighted_return_diff"] = weighted
     result["score"] = score

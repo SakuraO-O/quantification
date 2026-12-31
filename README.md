@@ -98,11 +98,11 @@ V2 自动任务位于 [.github/workflows/trend_observer_v2.yml](.github/workflow
 - 恒生指数（`hkHSI`）的腾讯行情继续自动更新；Wind 历史收盘价只补齐云端缺失日期，已有腾讯行情保留。PE、PB、股息率从本地文件手动导入 Supabase，定时估值同步跳过该指数。导入范围为 2015-01-02 至 2026-10-28 共 2,908 个交易日；其中部分早期季度的 Wind 返回列名简写为“市盈率、市净率、股息率”，请求虽指定 TTM/PB_LF，但回执未逐日明确标注口径，详见本地说明。PE 百分位使用近 2,520 个行情交易日内至少 252 个有效 PE 样本，当日 PE 缺失时不沿用前值；历史标签按每个交易日实际样本跨度计算。手动更正后运行 `rebuild-manual-index --symbol hkHSI` 从云端事实重算并发布。
 - 本次本地代码修改不等于已上线。后续需提交合并部署工作流，在受影响市场执行估值同步、行情重算后重新发布；不要修改历史晨报快照。生产补数需另外执行并验证。
 
-### 股票近三年含息总回报（待部署）
+### 股票三年区间涨跌幅与自然年回报字段
 
-股票观察列表在“近3年”后新增“近3年含息总回报”。前者为不含现金分红、计入送转股的价格回报；后者为税前现金分红在除权除息日再投入的累计回报，均采用三年前同日或之前最近交易日为起点。计算只在 Python 发布链路执行，前端不叠加股息率；方法、缺数状态与测试要求见 [TOTAL_RETURN_REQUIREMENTS.md](TOTAL_RETURN_REQUIREMENTS.md)。历史不足、原始价格缺失、分红未核验或检测到未解释公司行为时显示“数据不足”。
+股票观察的「近3年涨跌幅」取 `return_3y`，按同一前复权基准下相隔756个交易日的收盘价计算。自然年价格回报与含息总回报继续随快照发布，计算和缺数规则见 [TOTAL_RETURN_REQUIREMENTS.md](TOTAL_RETURN_REQUIREMENTS.md)。
 
-首次上线时，须先部署 `20261011100059_stock_total_return_facts.sql`，然后依次运行：
+在新环境初始化这两项自然年回报字段时，先应用 `20261011100059_stock_total_return_facts.sql`，再依次运行：
 
 ```bash
 python -B -m codex.trend_observer.cli sync-fundamentals --force
