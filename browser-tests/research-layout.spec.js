@@ -145,9 +145,9 @@ const years=Array.from({length:10},(_,i)=>2016+i);
 const row=Object.fromEntries(['revenue','net_profit','deducted_net_profit','roe','free_cashflow','gross_margin','operating_cashflow','capital_expenditure','asset_liability_ratio','monetary_funds','dividend_per_share','payout_ratio'].map((key,i)=>[key,{value:key==='dividend_per_share'?1:['roe','gross_margin','asset_liability_ratio','payout_ratio'].includes(key)?12:(i+1)*1e10,sources:[]}]));
 const annual={schema_version:1,layout:'nonfinancial',latest_year:2025,years,rows:Object.fromEntries(years.map(y=>[y,row])),statistics:{},comparison:{}};
 const quarter={status:'已计算',years:[2025,2026],metrics:Object.fromEntries(['net_profit','deducted_net_profit','revenue','operating_cashflow','roe','asset_liability_ratio'].map((key,i)=>[key,{label:['归母净利润','扣非归母净利润','营业总收入','经营现金流净额','加权平均ROE','资产负债率'][i],years:[2025,2026].map(y=>({quarters:[1,2,3,4].map(q=>({value:i>=4?12:1e9,basis:i>=4?'quarter_end':'single_quarter',status:'已核验',source:{report_period:`${y}-03-31`,source:'隔离测试',announcement_date:`${y}-04-30`}})),year_value:i>=4?12:4e9,year_status:'已核验',year_quarter:4,comparison:{value:10,status:'已计算'}}))}])),dividends:{2025:{per_share:1.2,payout_ratio:40,status:'已核验'},2026:{per_share:1.2,payout_ratio:40,status:'已核验'}},top:{report_period:'2026Q3',announcement_date:'2026-10-30',dividend_year:2025,payout_year:2025,summary:Object.fromEntries(['net_profit','deducted_net_profit','revenue'].map(key=>[key,{value:1e10,comparison:{value:10,status:'已计算'}}])),dividend:{implemented_per_share:1.2,approved_per_share:0,approved_status:'暂无记录',dividend_yield:4,status:'全年已核验'},payout:{payout_ratio:40,status:'已核验'}}};
-async function setup(page){
+async function setup(page, annualDetails=annual){
  const custom=[assets[0],...Array.from({length:14},(_,i)=>({...assets[1],symbol:String(600900+i),name:i?'测试股票'+i:'长江电力',industry_template:'utility_concession'}))];
- const state=await mockBackend(page,{customAssets:custom,detailQuarterly:quarter,annualBySymbol:Object.fromEntries(custom.slice(1).map(a=>[a.symbol,annual]))});await login(page);await expect(page.locator('main > .section .tabs')).toBeHidden();await page.locator('[data-research-nav]').click();await page.locator('#stock-body tr').first().click();await expect(page.locator('#pane-annual .av-kpis')).toBeVisible();return state;
+ const state=await mockBackend(page,{customAssets:custom,detailQuarterly:quarter,annualBySymbol:Object.fromEntries(custom.slice(1).map(a=>[a.symbol,annualDetails]))});await login(page);await expect(page.locator('main > .section .tabs')).toBeHidden();await page.locator('[data-research-nav]').click();await page.locator('#stock-body tr').first().click();await expect(page.locator('#pane-annual .av-kpis')).toBeVisible();return state;
 }
 test('prototype layout fits desktop and narrow viewports with consistent value hierarchy',async({page})=>{
  const errors=[];page.on('pageerror',e=>errors.push(e.message));await setup(page);
@@ -198,4 +198,40 @@ test('annual chart tooltip stays on one line per value and flips at the viewport
  expect(await tip.locator('div').evaluateAll(rows=>rows.every(row=>row.scrollWidth<=row.clientWidth+1))).toBe(true);
  await page.mouse.move(0,0);await expect(tip).toBeHidden();
  expect(errors).toEqual([]);
+});
+
+test('annual earnings charts use published growth values and switch the profit data together', async({page})=>{
+ const latest = {...row,
+  revenue_yoy:{value:12.34,sources:[]},
+  net_profit_yoy:{value:-4.56,sources:[]},
+  deducted_net_profit_yoy:{value:7.89,sources:[]},
+ };
+ await setup(page,{...annual,rows:{...annual.rows,2025:latest}});
+ const earnings=page.locator('#pane-annual .av-earnings');
+ const charts=earnings.locator('canvas:visible');
+ const data=chart=>chart.evaluate(canvas=>JSON.parse(canvas.dataset.avChart).list);
+ const revenue=await data(charts.first());
+ expect(revenue[1]).toMatchObject({label:'同比增长率',unit:'%',color:'#a66b00'});
+ expect(revenue[1].values.slice(-2)).toEqual([null,12.34]);
+ expect((await data(charts.last())).map(series=>series.values.at(-1))).toEqual([200,-4.56]);
+ const adjusted=earnings.getByRole('button',{name:'扣非归母净利润'});
+ await adjusted.click();
+ await expect(adjusted).toHaveAttribute('aria-pressed','true');
+ await expect(charts).toHaveCount(2);
+ expect((await data(charts.last())).map(series=>series.values.at(-1))).toEqual([300,7.89]);
+ await charts.last().scrollIntoViewIfNeeded();
+ const chart=await charts.last().boundingBox();
+ await charts.last().hover({position:{x:chart.width-45,y:65}});
+ const tip=page.locator('#pane-annual .av-tip');
+ await expect(tip).toContainText('扣非归母净利润：300.00 亿元');
+ await expect(tip).toContainText('同比增长率：+7.89%');
+ await charts.last().hover({position:{x:52,y:65}});
+ await expect(tip).toContainText('同比增长率：—');
+ await page.locator('[data-pane="quarter"]').click();
+ await page.locator('#next-detail').click();
+ await page.locator('[data-pane="annual"]').click();
+ await expect(adjusted).toHaveAttribute('aria-pressed','true');
+ await page.locator('#stock-back').click();
+ await page.locator('#stock-body tr').first().click();
+ await expect(earnings.getByRole('button',{name:'归母净利润',exact:true})).toHaveAttribute('aria-pressed','true');
 });
