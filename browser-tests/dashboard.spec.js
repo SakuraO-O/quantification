@@ -1250,7 +1250,7 @@ test('daily valuations retain simple headers, precise sorting and keyboard sourc
  await expect(page.locator('#dashboard-research-tooltip')).toContainText('历史不足10年');
  await page.locator('[data-research-nav]').click();
  const headers=await page.locator('.stock-observation-table th').allTextContents();
- expect(headers.slice(4,8).map(s=>s.replace(/[ ↕↑↓]+$/g,''))).toEqual(['PE','PB','股息率','每股分红']);
+ expect(headers.slice(4,8)).toEqual(['PE（TTM）','PB（MRQ）','股息率','每股分红']);
  await page.locator('[data-stock-sort="pe"]').click();
  const rows=page.locator('#stock-body tr');
  // First click uses the established descending sort convention.
