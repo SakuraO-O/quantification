@@ -24,13 +24,14 @@
   const sign = value => value > 0 ? "+" : "";
   const negative = value => value < 0 ? "neg" : "";
   const tipText = "自由现金流 = 经营活动产生的现金流量净额 − 资本开支。资本开支取合并现金流量表的购建固定资产、无形资产和其他长期资产支付的现金。";
-  const blue = "#4a73a8", teal = "#087f89", gold = "#ad935d";
+  const blue = "#4a73a8", teal = "#087f89", gold = "#ad935d", amber = "#a66b00";
+  const profitKeys = ["net_profit", "deducted_net_profit"];
   const revisionLabels = {
     original_report: "原年报口径", latest_available: "最新披露口径", reported_comparative: "年报比较数据",
     restated_comparative: "年报追溯调整后", not_comparable: "口径不可比",
   };
 
-  function markup(data, selectedBankMetric) {
+  function markup(data, selectedBankMetric, selectedProfitMetric) {
     if (data?.schema_version !== 1 || !data.years?.length) {
       return `<div class="data-missing">${escape(data?.status || "年度基本面尚未接入当前发布版本")}</div>`;
     }
@@ -65,7 +66,23 @@
       return `<div><div class="av-kpi-label">${label}<small>${latest} 年</small></div><div class="av-kpi-value"><strong>${cell(current[key], key, latest)}</strong>
         <small>${fields[key][1]}</small>${change ? `<span class="av-kpi-change ${negative(change.value)} ${change.value>0?"pos":""}">${pct?"较上年":"同比"} ${sign(change.value)}${format(change.value, "%")}${Number.isFinite(change.value) ? pct ? "个百分点" : "%" : ""}</span>` : ""}</div></div>`;
     }).join("");
-    const earnings = card("营收与利润", pair(chart("亿元",[series("revenue")]), chart("亿元",[series("net_profit","bar"),series("deducted_net_profit","line",teal)])),true);
+    const amountAndGrowth = key => chart("亿元", [
+      series(key, "bar"),
+      {...series(key + "_yoy", "line", amber, true), label: "同比增长率", growthRate: true},
+    ]);
+    const selectedProfit = profitKeys.includes(selectedProfitMetric) ? selectedProfitMetric : profitKeys[0];
+    const profitControls = `<div class="av-switch" role="group" aria-label="利润指标">${profitKeys.map(key =>
+      `<button type="button" data-av-mode="${key}" aria-pressed="${key === selectedProfit}">${fields[key][0]}</button>`).join("")}</div>`;
+    const earnings = card("营收与利润", `<div class="av-chart-pair av-earnings">
+      <div>
+        <div class="av-earnings-top"><h5 class="av-chart-title">营业收入</h5></div>
+        ${amountAndGrowth("revenue")}
+      </div>
+      <div>
+        <div class="av-earnings-top"><h5 class="av-chart-title">利润</h5>${profitControls}</div>
+        ${profitKeys.map(key => `<div data-av-panel="${key}" ${key === selectedProfit ? "" : "hidden"}>${amountAndGrowth(key)}</div>`).join("")}
+      </div>
+    </div>`, true);
     const returnCard = card("资本回报", chart("%",[series("roe")]), !bank && !nonfinancial);
     const marginKey = bank ? "net_interest_margin" : "gross_margin";
     const margin = bank || nonfinancial ? card(fields[marginKey][0],chart("%",[series(marginKey)])) : "";
@@ -103,6 +120,18 @@
 
   function tooltip(pane) { return pane.querySelector(".av-tip"); }
   function hideTip(pane) { const tip = tooltip(pane); if (tip) tip.hidden = true; }
+  function axisTicks(min, max) {
+    const intervals = 4;
+    const integerTicks = max - min >= intervals;
+    const minimumStep = (max - min) / intervals;
+    const base = 10 ** Math.floor(Math.log10(minimumStep));
+    const step = [1, 1.5, 2, 2.5, 3, 4, 5, 10, 20].map(factor => factor * base).find(candidate =>
+      (!integerTicks || Number.isInteger(candidate)) &&
+      Math.ceil(-min / candidate) + Math.ceil(max / candidate) <= intervals
+    );
+    const bottom = -Math.ceil(-min / step);
+    return Array.from({length: intervals + 1}, (_, index) => (bottom + index) * step);
+  }
   function draw(pane) {
     for(const canvas of pane.querySelectorAll('[data-av-chart]')){
       const width=canvas.clientWidth,height=canvas.clientHeight;
@@ -111,8 +140,11 @@
       const values=list.filter(s=>!s.unit).flatMap(s=>s.values).filter(Number.isFinite);
       const secondary=list.find(s=>s.unit);
       const secondaryValues=secondary?.values.filter(Number.isFinite)??[];
-      const secondaryMin=Math.min(0,...secondaryValues),secondaryMax=Math.max(100,...secondaryValues);
-      const min=Math.min(0,...values),max=Math.max(values.length ? .01 : 1,...values)*1.12,dpr=devicePixelRatio||1;
+      const ticks=axisTicks(Math.min(0,...values),Math.max(values.length ? .01 : 1,...values)*1.12);
+      const secondaryTicks=axisTicks(Math.min(0,...secondaryValues),Math.max(secondary?.growthRate?5:100,...secondaryValues));
+      const min=ticks[0],max=ticks.at(-1),dpr=devicePixelRatio||1;
+      const secondaryMin=secondaryTicks[0],secondaryMax=secondaryTicks.at(-1);
+      const tickLabel=value=>value.toLocaleString('zh-CN',{maximumFractionDigits:8});
       canvas.width=width*dpr;canvas.height=height*dpr;
       const c=canvas.getContext('2d');c.scale(dpr,dpr);
       const left=46,right=width-(secondary?38:10),top=23,bottom=height-25,step=(right-left)/years.length;
@@ -123,15 +155,19 @@
       if(secondary){
         c.textAlign='left';c.fillText(secondary.unit,right+6,13);
       }
-      for(let i=0;i<=4;i++){
-        const value=min+(max-min)*i/4,yy=y(value);
+      for(let i=0;i<ticks.length;i++){
+        const value=ticks[i],yy=y(value);
         c.strokeStyle='#dbe5ef';c.setLineDash(i===0?[]:[3,4]);c.beginPath();c.moveTo(left,yy);c.lineTo(right,yy);c.stroke();
-        c.fillStyle='#637b92';c.textAlign='right';c.fillText(value.toLocaleString('zh-CN',{maximumFractionDigits:unit==='元/股'?2:1}),left-6,yy+4);
+        c.fillStyle='#637b92';c.textAlign='right';c.fillText(tickLabel(value),left-6,yy+4);
         if(secondary){
           c.textAlign='left';
-          const tick=secondaryMin+(secondaryMax-secondaryMin)*i/4;
-          c.fillText(tick.toLocaleString('zh-CN',{maximumFractionDigits:1}),right+6,yy+4);
+          c.fillText(tickLabel(secondaryTicks[i]),right+6,yy+4);
         }
+      }
+      if(secondary?.growthRate&&secondaryMin<0){
+        const zero=secondaryY(0);
+        c.strokeStyle='#a9c4ce';c.setLineDash([4,4]);
+        c.beginPath();c.moveTo(left,zero);c.lineTo(right,zero);c.stroke();
       }
       c.setLineDash([]);c.textAlign='center';
       years.forEach((year,index)=>{if(width>320||index%2===0||index===years.length-1)c.fillText(String(year).slice(2),x(index),height-7);});
@@ -149,7 +185,13 @@
         delete tip.dataset.target;
         tip.classList.add("chart-tooltip-follow");
         tip.replaceChildren();
-        for(const label of [years[index]+'年',...list.map(s=>s.label+'：'+(Number.isFinite(s.values[index])?format(s.values[index], s.unit||unit)+' '+(s.unit||unit):'—'))]){
+        const readings=list.map(s=>{
+          const value=s.values[index];
+          if(!Number.isFinite(value))return s.label+'：—';
+          if(s.growthRate)return s.label+'：'+sign(value)+format(value,'%')+'%';
+          return s.label+'：'+format(value,s.unit||unit)+' '+(s.unit||unit);
+        });
+        for(const label of [years[index]+'年',...readings]){
           const line=document.createElement('div');line.textContent=label;tip.append(line);
         }
         tip.hidden=false;
@@ -188,9 +230,12 @@
     pane.onclick = event => {
       const mode = event.target.closest("[data-av-mode]");
       if (mode) {
-        asset.annualBankMetric = mode.dataset.avMode;
-        pane.querySelectorAll("[data-av-mode]").forEach(control => control.setAttribute("aria-pressed", String(control === mode)));
-        pane.querySelectorAll("[data-av-panel]").forEach(panel => panel.hidden = panel.dataset.avPanel !== asset.annualBankMetric);
+        const key = mode.dataset.avMode;
+        if (profitKeys.includes(key)) asset.annualProfitMetric = key;
+        else asset.annualBankMetric = key;
+        const card = mode.closest(".av-card");
+        card.querySelectorAll("[data-av-mode]").forEach(control => control.setAttribute("aria-pressed", String(control === mode)));
+        card.querySelectorAll("[data-av-panel]").forEach(panel => panel.hidden = panel.dataset.avPanel !== key);
         hideTip(pane);
         draw(pane);
       } else {

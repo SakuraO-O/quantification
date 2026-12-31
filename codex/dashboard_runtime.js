@@ -791,7 +791,7 @@
   const originalAnnualResearch = annualResearch;
   annualResearch = function annualResearchFromApi(asset) {
     if (runtimeState.source === "api") {
-      return window.TrendAnnual.markup(asset.annual, asset.annualBankMetric);
+      return window.TrendAnnual.markup(asset.annual, asset.annualBankMetric, asset.annualProfitMetric);
     }
     return originalAnnualResearch(asset).replace("数据完整度：原型示例", "数据完整度：Mock 示例");
   };
@@ -1165,6 +1165,10 @@
     const quarterMetric = wasOpen && type === "stock" && detailType === "stock"
       ? document.querySelector("[data-quarter-metric].active")?.dataset.quarterMetric : null;
     if (quarterMetric && stocks[Number(index)]) stocks[Number(index)].quarterMetric = quarterMetric;
+    if (type === "stock" && stocks[Number(index)]) {
+      stocks[Number(index)].annualProfitMetric = wasOpen && detailType === "stock"
+        ? stocks[detailIndex]?.annualProfitMetric : undefined;
+    }
     const dialog = document.querySelector("#detail-modal");
     dialog.classList.toggle("detail-stock", type === "stock");
     dialog.classList.toggle("detail-index", type === "index");
