@@ -10,7 +10,7 @@ on:
       acceptance_scope:
         description: "Production acceptance scope"
         type: choice
-        options: [full, comparison, performance]
+        options: [full, comparison, performance, quarter_layout]
         default: full
   pull_request:
   push:
@@ -87,6 +87,7 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          ACCEPTANCE_SCOPE: ${{ inputs.acceptance_scope }}
         run: node scripts/verify_${{ inputs.acceptance_scope == 'performance' && 'read_performance' || inputs.acceptance_scope == 'comparison' && 'comparison' || 'dashboard' }}_production.mjs
 
   postgres-concurrency:

@@ -47,13 +47,19 @@ window.TrendQuarterly = (() => {
       const labels = years.map((year, i) => `<text x="${62 + i * 112}" y="219" text-anchor="middle">${year}</text>`).join("");
       return `<div class="quarter-chart-scroll"><svg class="quarter-line-chart" viewBox="0 0 1140 230" role="img" aria-label="${escape(data.label)}近十年季度曲线">${paths}${dots}${labels}</svg></div>`;
     }
-    const maximum = Math.max(...values.map(value => Math.abs(value)), 1);
+    const maximum = Math.max(...values.map(Math.abs), 1);
+    const barHeight = value => Math.max(2, Math.abs(value) / maximum * 94);
+    const positiveHeight = values.some(value => value >= 0) ? barHeight(Math.max(...values)) : 0;
+    const negativeHeight = values.some(value => value < 0) ? barHeight(Math.min(...values)) : 0;
+    const zero = 8 + positiveHeight;
+    const plotHeight = zero + negativeHeight + 4;
     const columns = years.map((year, i) => `<div class="quarter-year"><div class="quarter-bars">${data.years[i].quarters.map((cell, j) => {
       if (cell.value == null) return '<span class="quarter-absent"></span>';
-      const height = Math.max(2, Math.abs(cell.value) / maximum * 94);
-      return `<i class="quarter-bar ${negative(cell.value)}" style="left:${8 + j * 23}px;height:${height}px;${cell.value < 0 ? "top:96px" : "bottom:99px"}" data-quarter-negative="${cell.value < 0}" data-quarter-tip="${tooltip(year,j+1,data,cell,key)}"></i>`;
+      const height = barHeight(cell.value);
+      const top = cell.value < 0 ? zero : zero - height;
+      return `<i class="quarter-bar ${negative(cell.value)}" style="left:${8 + j * 23}px;height:${height}px;top:${top}px" data-quarter-negative="${cell.value < 0}" data-quarter-tip="${tooltip(year,j+1,data,cell,key)}"></i>`;
     }).join("")}</div><span>${year}</span></div>`).join("");
-    return `<div class="quarter-chart-scroll"><div class="quarter-bar-chart"><div class="quarter-zero-line"></div>${columns}</div></div>`;
+    return `<div class="quarter-chart-scroll"><div class="quarter-bar-chart" style="--quarter-zero:${zero}px;--quarter-plot-height:${plotHeight}px"><div class="quarter-zero-line"></div>${columns}</div></div>`;
   }
 
   function render(key, quarterly) {

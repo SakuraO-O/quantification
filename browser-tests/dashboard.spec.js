@@ -503,6 +503,8 @@ test('renders published quarterly figures, switches metrics, and shows source la
   quarterly.metrics.asset_liability_ratio.years[0].quarters[3] = {
     value:null, status:'数据不足', reason:'指标数据缺失'
   };
+  quarterly.metrics.net_profit.years[1].quarters[1].value = -5000000;
+  quarterly.metrics.revenue.years[1].quarters[1].value = 100000000;
   const state = await mockBackend(page, { detailQuarterly: quarterly, holdDetails: true });
   await login(page);
   await page.locator('[data-research-nav]').click();
@@ -520,6 +522,26 @@ test('renders published quarterly figures, switches metrics, and shows source la
   await expect(page.locator('#quarter-tooltip')).toContainText('本期依据：2025-03-31 · 巨潮资讯');
   const tooltipOnTop = await page.locator('#quarter-tooltip').evaluate(tip => tip.parentElement===document.body);
   expect(tooltipOnTop).toBe(true);
+  const chartSpacing = () => page.locator('.quarter-bar-chart').evaluate(chart => {
+    const box = selector => chart.querySelector(selector).getBoundingClientRect();
+    const zero = box('.quarter-zero-line').top;
+    const negative = chart.querySelector('.quarter-bar.quarter-negative')?.getBoundingClientRect();
+    return {
+      yearGap: box('.quarter-year > span').top - zero,
+      positiveEnd: box('.quarter-bar:not(.quarter-negative)').bottom - zero,
+      negativeStart: negative ? negative.top - zero : null,
+      negativeHeight: negative?.height ?? 0,
+    };
+  });
+  const mixed = await chartSpacing();
+  expect(mixed.positiveEnd).toBeCloseTo(0);
+  expect(mixed.negativeStart).toBeCloseTo(0);
+  expect(mixed.negativeHeight).toBeGreaterThan(0);
+  expect(mixed.yearGap - mixed.negativeHeight).toBeLessThanOrEqual(10);
+  await page.locator('[data-quarter-metric="revenue"]').click();
+  const positive = await chartSpacing();
+  expect(positive.negativeStart).toBeNull();
+  expect(positive.yearGap).toBeLessThanOrEqual(10);
   await page.locator('[data-quarter-metric="asset_liability_ratio"]').click();
   await expect(page.locator('#quarter-content .quarter-line-chart')).toBeVisible();
   await expect(page.locator('.quarter-matrix tbody tr').filter({hasText:'年末资产负债率'}).locator('td').first()).toHaveText('指标数据缺失');
