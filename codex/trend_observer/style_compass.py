@@ -42,12 +42,12 @@ def calculate_style_compass(left: pd.DataFrame, right: pd.DataFrame) -> dict:
         result[f"return_{window}d_left"] = left_return
         result[f"return_{window}d_right"] = right_return
         result[f"return_{window}d_diff"] = diff
-        if math.isnan(diff):
-            result["score"] = None
-            result["direction"] = "数据不足"
-            result["weighted_return_diff"] = math.nan
-            return result
         weighted += diff * weight
+    if math.isnan(weighted):
+        result["score"] = None
+        result["direction"] = "数据不足"
+        result["weighted_return_diff"] = math.nan
+        return result
     score = max(-100, min(100, round(weighted * 100 * 10)))
     result["weighted_return_diff"] = weighted
     result["score"] = score

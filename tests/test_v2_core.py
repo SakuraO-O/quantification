@@ -108,7 +108,10 @@ class V2CoreTest(unittest.TestCase):
         self.assertEqual(result["as_of_date"], right.iloc[-1]["date"].date().isoformat())
         self.assertEqual(result["score"], 0)
         missing_start = right.drop(right.index[-21])
-        self.assertEqual(calculate_style_compass(left, missing_start)["direction"], "数据不足")
+        incomplete = calculate_style_compass(left, missing_start)
+        self.assertEqual(incomplete["direction"], "数据不足")
+        self.assertEqual(incomplete["return_60d_diff"], 0)
+        self.assertEqual(incomplete["return_120d_diff"], 0)
         self.assertIsNone(calculate_style_compass(left, right.iloc[:0])["as_of_date"])
 
     def test_compass_snapshot_reads_only_signals_from_its_common_date(self):
