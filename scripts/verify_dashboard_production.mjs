@@ -70,6 +70,43 @@ async function verifyQuarterLayout(page) {
   return spacing;
 }
 
+async function verifyStockUsability(page) {
+  await page.goto(`${pageUrl}?verify=${revision}#research`, {waitUntil:'domcontentloaded'});
+  const row = page.locator('#stock-body tr[data-index]').filter({hasText:'中国平安'});
+  await expect(row).toBeVisible({timeout:90000});
+  const table = page.locator('#stock-view .table-scroll');
+  const measurements = [];
+  for (const width of [1440,390]) {
+    await page.setViewportSize({width,height:1000});
+    const layout = await table.evaluate(wrapper => {
+      const cell = wrapper.querySelector('#stock-body .asset-cell');
+      wrapper.scrollLeft = 0;
+      const left = cell.getBoundingClientRect().left;
+      wrapper.scrollLeft = wrapper.scrollWidth;
+      return {scrolled:wrapper.scrollLeft,identity_shift:cell.getBoundingClientRect().left-left,document_width:document.documentElement.scrollWidth};
+    });
+    assert(layout.document_width <= width, `Stock page overflow at ${width}px`);
+    assert(Math.abs(layout.identity_shift) < 1, `Stock identity moved at ${width}px`);
+    if (width === 390) assert(layout.scrolled > 0, 'Mobile stock table did not scroll');
+    measurements.push({width,...layout});
+  }
+  await table.evaluate(wrapper => {wrapper.scrollLeft = 0;});
+  await row.locator('[data-watch-code]').check();
+  const search = page.locator('#stock-search');
+  await search.fill('没有匹配的验收文本');
+  await expect(page.getByRole('button',{name:'取消选择中国平安'})).toBeVisible();
+  await page.getByRole('button',{name:'清除条件',exact:true}).click();
+  await expect(search).toHaveValue('');
+  await expect(row.locator('[data-watch-code]')).toBeChecked();
+  await page.setViewportSize({width:1440,height:1000});
+  const quarter = await verifyQuarterLayout(page);
+  await expect(page.locator('#quarter-content .quarter-axis')).toContainText('亿元');
+  await expect(page.locator('#quarter-content .quarter-table-hint')).toBeVisible();
+  await page.setViewportSize({width:390,height:1000});
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  return {stock_layout:measurements,...quarter};
+}
+
 async function runAcceptance() {
 let browser;
 try {
@@ -86,8 +123,8 @@ try {
   const allowed = new Set([new URL(pageUrl).origin, new URL(config.supabaseUrl).origin]);
   let releaseHistory;
   const historyGate = new Promise(resolve => {releaseHistory=resolve;});
-  const quarterLayoutOnly = process.env.ACCEPTANCE_SCOPE === 'quarter_layout';
-  let holdHistory = !quarterLayoutOnly;
+  const scope = process.env.ACCEPTANCE_SCOPE;
+  let holdHistory = !['quarter_layout','stock_usability'].includes(scope);
   await page.route('**/*', async route => {
     const request = route.request();
     const url = new URL(request.url());
@@ -101,10 +138,10 @@ try {
     }
     return route.continue();
   });
-  if (quarterLayoutOnly) {
-    const spacing = await verifyQuarterLayout(page);
+  if (scope === 'quarter_layout' || scope === 'stock_usability') {
+    const result = await (scope === 'stock_usability' ? verifyStockUsability(page) : verifyQuarterLayout(page));
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({quarter_layout_acceptance:'passed',...spacing}));
+    console.log(JSON.stringify({[scope+'_acceptance']:'passed',...result}));
     return;
   }
   const overviewResponse = page.waitForResponse(response => response.request().method() === 'GET' && new URL(response.url()).pathname.endsWith('/dashboard-api/overview'));

@@ -544,7 +544,9 @@ test('renders published quarterly figures, switches metrics, and shows source la
   expect(positive.yearGap).toBeLessThanOrEqual(10);
   await page.locator('[data-quarter-metric="asset_liability_ratio"]').click();
   await expect(page.locator('#quarter-content .quarter-line-chart')).toBeVisible();
-  await expect(page.locator('.quarter-matrix tbody tr').filter({hasText:'年末资产负债率'}).locator('td').first()).toHaveText('指标数据缺失');
+  const missingRatio = page.locator('.quarter-matrix tbody tr').filter({hasText:'年末资产负债率'}).locator('.quarter-missing').first();
+  await expect(missingRatio).toHaveText('数据不足');
+  await expect(missingRatio).toHaveAttribute('title','指标数据缺失');
   await page.locator('.quarter-line-chart circle').first().hover();
   await expect(page.locator('#quarter-tooltip')).toBeVisible();
   await expect.poll(() => state.detailGates.length).toBe(1);
@@ -689,7 +691,16 @@ test('stock list follows the compact field contract and latest report never fall
   await expect(page.locator('#stock-view thead th')).toHaveCount(19);
   await expect(page.locator('#stock-body tr').first().locator('td').nth(17)).toHaveText('+35.00%');
   await expect(page.locator('#stock-body tr').first().locator('td').last()).toHaveText('2026Q3');
-  expect(await page.locator('#stock-view col').evaluateAll(cols=>cols.map(col=>col.getAttribute('style')))).toHaveLength(19);
+  await page.setViewportSize({width:390,height:1000});
+  const identity = await page.locator('#stock-view .table-scroll').evaluate(wrapper => {
+    const name = wrapper.querySelector('#stock-body .asset-cell');
+    const before = name.getBoundingClientRect().left;
+    wrapper.scrollLeft = wrapper.scrollWidth;
+    return {delta:name.getBoundingClientRect().left-before,scroll:wrapper.scrollLeft};
+  });
+  expect(identity.scroll).toBeGreaterThan(0);
+  expect(identity.delta).toBeCloseTo(0);
+  await page.setViewportSize({width:1440,height:1000});
   await page.locator('.sq-anomaly').click();
   await expect(page.locator('#stock-body tr')).toHaveCount(1);await expect(page.locator('#stock-body tr')).toContainText('测试异常');
   await page.locator('.sq-anomaly').click();await page.locator('#stock-search').fill('长江');
@@ -1239,7 +1250,7 @@ test('daily valuations retain simple headers, precise sorting and keyboard sourc
  await expect(page.locator('#dashboard-research-tooltip')).toContainText('历史不足10年');
  await page.locator('[data-research-nav]').click();
  const headers=await page.locator('.stock-observation-table th').allTextContents();
- expect(headers.slice(4,8).map(s=>s.replace(/[ ↕↑↓]+$/g,''))).toEqual(['PE','PB','股息率','每股分红']);
+ expect(headers.slice(4,8)).toEqual(['PE（TTM）','PB（MRQ）','股息率','每股分红']);
  await page.locator('[data-stock-sort="pe"]').click();
  const rows=page.locator('#stock-body tr');
  // First click uses the established descending sort convention.
@@ -1433,12 +1444,24 @@ async function selectIndustry(page,value){
 }
 
 test('formal stock query preserves selection and sort on clear with responsive pills',async({page},testInfo)=>{
- const state=await mockBackend(page,{customAssets:[assets[0],{...assets[1],industry:'电力'}, {...assets[1],symbol:'600036',name:'招商银行',industry:'银行'}]});await login(page);await page.locator('[data-research-nav]').click();
+ const state=await mockBackend(page,{customAssets:[assets[0],{...assets[1],industry:'电力'}, {...assets[1],symbol:'600036',name:'招商银行',industry:'银行',overall_status:'趋势转弱'}]});await login(page);await page.locator('[data-research-nav]').click();
  await expect(page.locator('.sq-query-card')).toBeVisible();
  await selectIndustry(page,'银行');await expect(page.locator('#stock-body tr')).toHaveCount(1);
  await page.locator('[data-sq-pop=advice]').click();await expect(page.locator('.sq-popup input[type=checkbox]')).not.toHaveCount(0);await page.keyboard.press('Escape');
+ await page.locator('[data-watch-code="600036"]').check();
+ await page.locator('[data-stock-sort="day"]').click();
  await page.locator('#stock-search').fill('无匹配');await expect(page.locator('.sq-query-card .dq-hit')).toContainText('命中 0');
- await page.locator('[data-sq-clear]').click();await expect(page.locator('#stock-search')).toHaveValue('');await expect(page.locator('#stock-body tr')).toHaveCount(2);
+ await expect(page.getByRole('button',{name:'取消选择招商银行'})).toBeVisible();
+ await page.getByRole('button',{name:'清除条件',exact:true}).click();
+ await expect(page.locator('#stock-search')).toHaveValue('');
+ await expect(page.locator('#stock-body tr')).toHaveCount(2);
+ await expect(page.locator('[data-watch-code="600036"]')).toBeChecked();
+ await expect(page.locator('th[aria-sort="descending"] [data-stock-sort="day"]')).toBeVisible();
+ await page.getByRole('combobox',{name:'综合状态'}).selectOption('趋势转弱');
+ await expect(page.locator('#stock-body tr[data-index]')).toHaveCount(1);
+ await expect(page.locator('#stock-body')).toContainText('招商银行');
+ await page.getByRole('button',{name:'移除条件：综合状态：趋势转弱'}).click();
+ await expect(page.locator('#stock-body tr[data-index]')).toHaveCount(2);
  for(const width of [1440,390]){await page.setViewportSize({width,height:900});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await page.screenshot({path:testInfo.outputPath('股票查询_'+width+'.png')});}
  expect(state.unexpected).toEqual([]);
 });

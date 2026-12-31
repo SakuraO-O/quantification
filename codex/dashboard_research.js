@@ -33,7 +33,6 @@
   let pointer = null;
   document.addEventListener('pointermove',event=>{pointer={x:event.clientX,y:event.clientY};},{passive:true});
   let pendingPosition = null, drawerOpener = null, observedCommon = null, compact = false;
-  const paneNames = {annual:'基本面—年度',quarter:'基本面—季度',price:'价格与趋势',source:'数据说明'};
   let collapsed = false;
   try { collapsed = localStorage.getItem('stock-picker-collapsed') === 'true'; } catch {}
   const narrow = () => innerWidth < 800;
@@ -148,7 +147,7 @@
     const header = document.createElement('header'); header.id = 'stock-page-header';
     header.append(head,panel.querySelector('.detail-fixed')); panel.prepend(header);
     $('#stock-back').textContent = origin === '#dashboard' ? '← 投资看板' : '← 股票观察';
-    $('#stock-crumb').textContent = `/ ${asset.name} / ${paneNames[activePane()]}`;
+    $('#stock-crumb').textContent = `/ ${asset.name}`;
   }
   function preparePanel() {
     const header = $('#stock-page-header');
@@ -275,7 +274,7 @@
     const tab = event.target.closest('.modal-tab');
     if (current && tab) {
       clearTips(); pendingPosition = null;
-      $('#stock-crumb').textContent = `/ ${stocks[detailIndex].name} / ${paneNames[tab.dataset.pane]}`;
+      $('#stock-crumb').textContent = `/ ${stocks[detailIndex].name}`;
       if (!routing) setHash(`#research/stock/${encodeURIComponent(stocks[detailIndex].code)}/${tab.dataset.pane}`);
       decorate();
     }

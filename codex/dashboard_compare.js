@@ -136,7 +136,7 @@
 
   function notify(text){const n=section.querySelector('#nc-status');if(n)n.textContent=text;}
   function modal(title,body,apply){dismissChartTooltip?.();dialog.setAttribute('aria-label',title);dialog.innerHTML='<header><h3>'+h(title)+'</h3><button data-native-close>关闭</button></header>'+body+(apply?'<footer><span role="status" id="nc-dialog-note"></span><button data-apply>确定</button></footer>':'');dialog.querySelector('[data-native-close]').onclick=()=>dialog.close();if(apply)dialog.querySelector('[data-apply]').onclick=apply;dialog.showModal();}
-  function picker(initial=state.codes){let draft=initial.slice();const industry=initial.length===1?byCode[initial[0]].industry:null;const ordered=all.slice().sort((a,b)=>Number(b.industry===industry)-Number(a.industry===industry));modal('选择对比股票','<input class="nc-picker-search" aria-label="搜索股票" placeholder="名称、代码或行业"><div class="nc-picker-hint"></div><div class="nc-picker-list"></div>',()=>{if(draft.length<2)return;dialog.close();update({codes:draft,focus:[],hidden:[]});});const input=dialog.querySelector('input'),list=dialog.querySelector('.nc-picker-list'),note=dialog.querySelector('.nc-picker-hint');function refresh(){note.textContent='已选 '+draft.length+'/6'+(industry?' · 优先推荐同行业 '+industry:'');const candidates=ordered.filter(a=>(a.name+a.code+a.industry).includes(input.value.trim()));list.innerHTML=candidates.map(a=>button(dot(a)+h(a.name)+' <small>'+a.code+' · '+a.industry+'</small>','data-picker-code="'+a.code+'" aria-pressed="'+draft.includes(a.code)+'" '+(!draft.includes(a.code)&&draft.length>=6?'disabled':''),draft.includes(a.code))).join('');dialog.querySelector('[data-apply]').disabled=draft.length<2;}input.oninput=refresh;list.onclick=e=>{const c=e.target.closest('[data-picker-code]')?.dataset.pickerCode;if(!c)return;draft=draft.includes(c)?draft.filter(x=>x!==c):draft.concat(c);refresh();};refresh();input.focus();}
+  function picker(initial=state.codes){let draft=initial.slice();const industry=initial.length===1?byCode[initial[0]].industry:null;const ordered=all.slice().sort((a,b)=>Number(b.industry===industry)-Number(a.industry===industry));const hasPeer=industry&&industry!=='行业待确认'&&ordered.some(a=>a.code!==initial[0]&&a.industry===industry);modal('选择对比股票','<input class="nc-picker-search" aria-label="搜索股票" placeholder="名称、代码或行业"><div class="nc-picker-hint"></div><div class="nc-picker-list"></div>',()=>{if(draft.length<2)return;dialog.close();update({codes:draft,focus:[],hidden:[]});});const input=dialog.querySelector('input'),list=dialog.querySelector('.nc-picker-list'),note=dialog.querySelector('.nc-picker-hint');function refresh(){note.textContent='已选 '+draft.length+'/6'+(industry?(hasPeer?' · 优先推荐同行业 '+industry:' · 当前列表暂无已知同行，请选择另一只股票'):'');const candidates=ordered.filter(a=>(a.name+a.code+a.industry).includes(input.value.trim()));list.innerHTML=candidates.map(a=>button(dot(a)+h(a.name)+' <small>'+a.code+' · '+a.industry+'</small>','data-picker-code="'+a.code+'" aria-pressed="'+draft.includes(a.code)+'" '+(!draft.includes(a.code)&&draft.length>=6?'disabled':''),draft.includes(a.code))).join('');dialog.querySelector('[data-apply]').disabled=draft.length<2;}input.oninput=refresh;list.onclick=e=>{const c=e.target.closest('[data-picker-code]')?.dataset.pickerCode;if(!c)return;draft=draft.includes(c)?draft.filter(x=>x!==c):draft.concat(c);refresh();};refresh();input.focus();}
 
   function openStock(code){const i=stocks.findIndex(s=>String(s.code).replace(/^(sh|sz)/,'').startsWith(code)||String(s.code).endsWith(code));if(i<0){notify('当前自选中没有该股票，可继续在对比页查看。');return;}returnHash=encode();returnY=scrollY;openDetail('stock',i);route();}
   section.addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
@@ -169,12 +169,44 @@
   document.addEventListener('keydown',e=>{if(e.key==='Escape'){const menu=section.querySelector('.nc-data-tools details[open]');if(menu){menu.open=false;menu.querySelector('summary').focus({preventScroll:true});}}});
   window.addEventListener('resize',positionMetricChoices);window.addEventListener('scroll',positionMetricChoices,{passive:true});
   tabs.onclick=e=>{const view=e.target.closest('[data-local-view]')?.dataset.localView;if(view==='compare'){show();if(!location.hash.startsWith('#research/compare'))update({});}else if(view==='stock'){window.StockResearch.showPage('research');route();watchControls();}};
-  const watchSelection=new Set();function watchControls(){const stockView=document.querySelector('#stock-view');if(!stockView)return;if(!stockView.querySelector('[data-native-watch-compare]')){const b=document.createElement('button');b.dataset.nativeWatchCompare='';b.className='btn';b.textContent='对比已选（0）';b.disabled=true;(stockView.querySelector('.sq-query-card .dq-actions')||stockView.querySelector('.toolbar')).append(b);b.onclick=()=>launch([...watchSelection]);}stockView.querySelectorAll('#stock-body tr[data-index]').forEach(row=>{if(row.querySelector('[data-watch-code]'))return;const asset=stocks[Number(row.dataset.index)],a=all.find(s=>s.name===asset.name);if(!a)return;const label=document.createElement('label');label.className='nc-watch-check';label.innerHTML='<input type="checkbox" data-watch-code="'+a.code+'" aria-label="选择'+h(a.name)+'参与对比" '+(watchSelection.has(a.code)?'checked':'')+'>';label.onclick=e=>e.stopPropagation();label.querySelector('input').onchange=e=>{if(e.target.checked&&watchSelection.size>=6){e.target.checked=false;return;}e.target.checked?watchSelection.add(a.code):watchSelection.delete(a.code);const b=stockView.querySelector('[data-native-watch-compare]');b.textContent='对比已选（'+watchSelection.size+'）';b.disabled=watchSelection.size<2;};row.firstElementChild.prepend(label);});}
+  const watchSelection=new Set();
+  function renderWatchSelection(stockView){
+    const button=stockView.querySelector('[data-native-watch-compare]');
+    if(!button)return;
+    const count=watchSelection.size;
+    button.textContent='对比已选（'+count+'）';
+    button.disabled=count<2;
+    let list=stockView.querySelector('.stock-selection-list');
+    if(!list){
+      list=document.createElement('div');
+      list.className='stock-selection-list';
+      list.setAttribute('aria-label','已选股票');
+      (stockView.querySelector('.stock-scroll-hint')||stockView.querySelector('.table-scroll')).before(list);
+    }
+    list.hidden=!count;
+    list.replaceChildren(...[...watchSelection].map(code=>{
+      const control=document.createElement('button');
+      control.type='button';
+      control.className='btn';
+      const name=byCode[code]?.name||code;
+      control.textContent=name+' ×';
+      control.setAttribute('aria-label','取消选择'+name);
+      control.onclick=()=>{
+        watchSelection.delete(code);
+        stockView.querySelectorAll('[data-watch-code]').forEach(input=>{
+          if(input.dataset.watchCode===code)input.checked=false;
+        });
+        renderWatchSelection(stockView);
+      };
+      return control;
+    }));
+  }
+  function watchControls(){const stockView=document.querySelector('#stock-view');if(!stockView)return;if(!stockView.querySelector('[data-native-watch-compare]')){const b=document.createElement('button');b.dataset.nativeWatchCompare='';b.className='btn';b.textContent='对比已选（0）';b.disabled=true;(stockView.querySelector('.sq-query-card .dq-actions')||stockView.querySelector('.toolbar')).append(b);b.onclick=()=>launch([...watchSelection]);}stockView.querySelectorAll('#stock-body tr[data-index]').forEach(row=>{if(row.querySelector('[data-watch-code]'))return;const asset=stocks[Number(row.dataset.index)],a=all.find(s=>s.name===asset.name);if(!a)return;const label=document.createElement('label');label.className='nc-watch-check';label.innerHTML='<input type="checkbox" data-watch-code="'+a.code+'" aria-label="选择'+h(a.name)+'参与对比" '+(watchSelection.has(a.code)?'checked':'')+'>';label.onclick=e=>e.stopPropagation();label.querySelector('input').onchange=e=>{if(e.target.checked&&watchSelection.size>=6){e.target.checked=false;return;}e.target.checked?watchSelection.add(a.code):watchSelection.delete(a.code);renderWatchSelection(stockView);};row.firstElementChild.prepend(label);});renderWatchSelection(stockView);}
   new MutationObserver(watchControls).observe(document.querySelector('#stock-body'),{childList:true});watchControls();
   new MutationObserver(()=>{const actions=document.querySelector('#stock-detail-host .modal-actions');if(!actions||actions.querySelector('[data-local-compare]'))return;const b=document.createElement('button');b.className='icon-btn local-compare-launch';b.dataset.localCompare='';b.textContent='发起对比';b.onclick=()=>{const name=document.querySelector('#detail-title')?.textContent.trim(),a=all.find(s=>s.name===name);if(!a)return;const peer=all.find(s=>s.code!==a.code&&a.industry!=='行业待确认'&&s.industry===a.industry);launch(peer?[a.code,peer.code]:[a.code]);if(!peer)picker([a.code]);else{notify('已补充同行业公司。');const status=section.querySelector('#nc-status');status.append(document.createTextNode(' '));const swap=document.createElement('button');swap.textContent='换一只';swap.onclick=()=>picker([a.code]);status.append(swap);}};actions.append(b);}).observe(document.querySelector('#stock-detail-host'),{childList:true,subtree:true});
   document.addEventListener('click',e=>{if(returnHash&&e.target.closest('#stock-back')){e.preventDefault();e.stopImmediatePropagation();history.pushState({ncScroll:returnY},'',returnHash);lastHash='';route();requestAnimationFrame(()=>scrollTo(0,returnY));returnHash='';}},true);
   window.addEventListener('hashchange',route);window.addEventListener('popstate',()=>{lastHash='';route();requestAnimationFrame(()=>scrollTo(0,history.state?.ncScroll||0));});window.addEventListener('trend-dashboard-overview',()=>{generation++;packet=null;pendingKey='';syncCompanies();try{saved=JSON.parse(localStorage.getItem(storageKey())||'[]').filter(a=>typeof a.name==='string'&&Array.isArray(a.codes)&&a.codes.every(c=>byCode[c]));}catch{saved=[];}lastHash='';route();watchControls();});window.addEventListener('resize',()=>{layout();draw();});window.addEventListener('scroll',()=>{if(active){dismissChartTooltip?.();history.replaceState({...history.state,ncScroll:scrollY},'');}},{passive:true});
   document.querySelector('[data-research-nav]').addEventListener('click',()=>{lastHash='';route();watchControls();});
-  window.addEventListener('trend-dashboard-signed-out',()=>{comparisonController?.abort();comparisonController=null;generation++;packet=null;pendingKey='';all=[];Object.keys(byCode).forEach(k=>delete byCode[k]);section.innerHTML='';});
+  window.addEventListener('trend-dashboard-signed-out',()=>{comparisonController?.abort();comparisonController=null;generation++;packet=null;pendingKey='';watchSelection.clear();renderWatchSelection(document.querySelector('#stock-view'));all=[];Object.keys(byCode).forEach(k=>delete byCode[k]);section.innerHTML='';});
   window.NativeComparison={launch};route();
 })();
