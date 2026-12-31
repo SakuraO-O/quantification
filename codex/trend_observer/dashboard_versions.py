@@ -19,7 +19,7 @@ from .supabase_store import SupabaseStore
 from .total_return import stock_three_year_returns
 
 
-PUBLICATION_CALCULATION_VERSION = CALCULATION_VERSION + ":publication-20261123:review-v1:dividend-v2:data-details-v1:priced-date-v2:stock-valuation-v1:pe-calendar-v2:annual-dividend-cash-v1"
+PUBLICATION_CALCULATION_VERSION = CALCULATION_VERSION + ":publication-20261123:review-v1:dividend-v2:data-details-v1:priced-date-v2:stock-valuation-v1:pe-calendar-v2:annual-dividend-cash-v1:style-common-date-v1"
 
 
 CURRENT_SIGNAL_FIELDS = (
@@ -38,8 +38,11 @@ class DashboardPublisher:
     def _active_assets(self) -> list[dict]:
         return self.store.select("securities", filters={"is_active": "eq.true"}, order="asset_type.asc,name.asc")
 
-    def _latest_signal(self, sid: str) -> dict | None:
-        rows = self.store.select("asset_daily_signals", filters={"security_id": f"eq.{sid}", "close": "gt.0"}, order="trade_date.desc", limit=1)
+    def _latest_signal(self, sid: str, trade_date: str | None = None) -> dict | None:
+        filters = {"security_id": f"eq.{sid}", "close": "gt.0"}
+        if trade_date:
+            filters["trade_date"] = f"eq.{trade_date}"
+        rows = self.store.select("asset_daily_signals", filters=filters, order="trade_date.desc", limit=1)
         return rows[0] if rows else None
 
     @staticmethod
@@ -188,25 +191,17 @@ class DashboardPublisher:
         result: list[dict] = []
         for left_name, right_name in STYLE_COMPASS_PAIRS:
             left_asset, right_asset = assets_by_name.get(left_name), assets_by_name.get(right_name)
-            left_signal = self._latest_signal(left_asset["security_id"]) if left_asset else None
-            right_signal = self._latest_signal(right_asset["security_id"]) if right_asset else None
-            # A calculation-version migration may run before signal rebuild.
-            # Do not let stale PE/advice values influence a new compass payload.
-            left_signal = left_signal if self._is_current_calculation(left_signal) else None
-            right_signal = right_signal if self._is_current_calculation(right_signal) else None
             left_history = pd.DataFrame(self.store.history(left_asset["security_id"])) if left_asset else pd.DataFrame()
             right_history = pd.DataFrame(self.store.history(right_asset["security_id"])) if right_asset else pd.DataFrame()
             left_history = left_history.rename(columns={"trade_date": "date"}).reindex(columns=["date", "close"])
             right_history = right_history.rename(columns={"trade_date": "date"}).reindex(columns=["date", "close"])
             compass = calculate_style_compass(left_history, right_history)
-            if not left_history.empty and not right_history.empty:
-                # The compass is only comparable through the latest date both assets can support.
-                compass["as_of_date"] = min(
-                    pd.Timestamp(left_history["date"].max()).date().isoformat(),
-                    pd.Timestamp(right_history["date"].max()).date().isoformat(),
-                )
-            else:
-                compass["as_of_date"] = None
+            as_of = compass["as_of_date"]
+            left_signal = self._latest_signal(left_asset["security_id"], as_of) if as_of and left_asset else None
+            right_signal = self._latest_signal(right_asset["security_id"], as_of) if as_of and right_asset else None
+            # Never use stale calculations or a later day's signals for an earlier comparison.
+            left_signal = left_signal if self._is_current_calculation(left_signal) else None
+            right_signal = right_signal if self._is_current_calculation(right_signal) else None
             compass |= {
                 "left": {"name": left_name, "pe_percentile": (left_signal or {}).get("pe_percentile"), "investment_advice": (left_signal or {}).get("investment_advice")},
                 "right": {"name": right_name, "pe_percentile": (right_signal or {}).get("pe_percentile"), "investment_advice": (right_signal or {}).get("investment_advice")},
