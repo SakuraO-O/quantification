@@ -45,6 +45,32 @@ assert(session?.access_token, 'Temporary session was not issued');
 for (const value of [session.access_token, session.refresh_token, link.hashed_token]) {
   if (value && process.env.GITHUB_ACTIONS) console.log(`::add-mask::${value}`);
 }
+async function verifyQuarterLayout(page) {
+  await page.goto(`${pageUrl}?verify=${revision}#research/stock/sh601318/quarter`, {waitUntil:'domcontentloaded'});
+  await expect(page.locator('#detail-title')).toHaveText('中国平安', {timeout:90000});
+  const plot = page.locator('#quarter-content .quarter-bar-chart');
+  await expect(plot.locator('.quarter-bar').first()).toBeVisible({timeout:90000});
+  const spacing = await plot.evaluate(chart => {
+    const zero = chart.querySelector('.quarter-zero-line').getBoundingClientRect().top;
+    const year = chart.querySelector('.quarter-year > span').getBoundingClientRect().top;
+    const lowestBar = Math.max(zero, ...Array.from(chart.querySelectorAll('.quarter-bar'),
+      bar => bar.getBoundingClientRect().bottom));
+    const heading = document.querySelector('.picker-heading').getBoundingClientRect();
+    const search = document.querySelector('#picker-search').getBoundingClientRect();
+    return {chart_label_gap:year-lowestBar,picker_search_gap:search.top-heading.bottom};
+  });
+  assert(spacing.chart_label_gap >= 0 && spacing.chart_label_gap <= 10,
+    `Unexpected space between quarter bars and year labels: ${spacing.chart_label_gap}px`);
+  assert(Math.abs(spacing.picker_search_gap - 3) < 0.5,
+    `Unexpected space between picker heading and search: ${spacing.picker_search_gap}px`);
+  await plot.locator('.quarter-bar').first().hover();
+  await expect(page.locator('#quarter-tooltip')).toBeVisible();
+  await page.locator('#picker-search').fill('中国平安');
+  await expect(page.locator('#picker-rows a')).toHaveCount(1);
+  return spacing;
+}
+
+async function runAcceptance() {
 let browser;
 try {
   browser = await chromium.launch({headless:true});
@@ -60,7 +86,8 @@ try {
   const allowed = new Set([new URL(pageUrl).origin, new URL(config.supabaseUrl).origin]);
   let releaseHistory;
   const historyGate = new Promise(resolve => {releaseHistory=resolve;});
-  let holdHistory = true;
+  const quarterLayoutOnly = process.env.ACCEPTANCE_SCOPE === 'quarter_layout';
+  let holdHistory = !quarterLayoutOnly;
   await page.route('**/*', async route => {
     const request = route.request();
     const url = new URL(request.url());
@@ -68,12 +95,18 @@ try {
     // Acceptance never modifies portfolio or financial facts.
     if (!['GET','OPTIONS'].includes(request.method())) return route.abort();
     if (holdHistory && url.pathname.includes('/asset/') && url.searchParams.get('section') === 'history') await historyGate;
-    if (url.origin === new URL(pageUrl).origin && url.pathname.endsWith('.js')) {
+    if (url.origin === new URL(pageUrl).origin && /\.(js|css)$/.test(url.pathname)) {
       url.searchParams.set('verify',revision);
       return route.continue({url:url.toString()});
     }
     return route.continue();
   });
+  if (quarterLayoutOnly) {
+    const spacing = await verifyQuarterLayout(page);
+    assert.deepEqual(errors, []);
+    console.log(JSON.stringify({quarter_layout_acceptance:'passed',...spacing}));
+    return;
+  }
   const overviewResponse = page.waitForResponse(response => response.request().method() === 'GET' && new URL(response.url()).pathname.endsWith('/dashboard-api/overview'));
   await page.goto(`${pageUrl}?verify=${revision}`, {waitUntil:'domcontentloaded'});
   const receivedOverview = await overviewResponse;
@@ -365,3 +398,6 @@ try {
   assert(response.ok, 'Temporary production session cleanup failed');
   console.log('Temporary production session revoked');
 }
+}
+
+await runAcceptance();
