@@ -79,6 +79,10 @@ Deno.serve(async request => {
     return json(request,{error:'stock_maintenance_required'},403);
   }
   try {
+    if (path.startsWith('/observation/')) {
+      const gate=await admin.rpc('stock_observation_is_open');
+      if (gate.error || !gate.data) return json(request,{error:'stock_observation_closed'},503);
+    }
     if (request.method === 'GET') {
       if (path === '/observation/tasks') return json(request, await stockTaskList(admin));
       if (path === '/observation/identify') return json(request, await identifyStock(admin, url.searchParams.get('code') || ''));

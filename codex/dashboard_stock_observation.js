@@ -12,8 +12,9 @@
     stock_market_unsupported:'本期支持沪深 A 股。',stock_not_in_a_share_directory:'沪深 A 股名录未匹配到该证券。',
     stock_identity_unavailable:'证券名录暂不可用，请稍后重试。',stock_exchange_required:'请补充沪深市场前缀。',
     stock_already_observed:'该股票已加入观察，请使用补充数据。',stock_not_published:'首版发布后可补充数据。',
-    unauthorized:'请重新登录。'};
-  let enabled = false, tasks = [], selected = null, busy = false, lookup = null;
+    stock_observation_closed:'股票观察维护暂未开放。',unauthorized:'请重新登录。'};
+  let permitted = false, enabled = false, tasks = [], selected = null, busy = false, lookup = null;
+  let session = 0;
   let kind = 'add', requestId, requestGeneration = 0, timer;
   const listButton = document.createElement('button'), addButton = document.createElement('button');
   const supplementButton = document.createElement('button');
@@ -67,10 +68,24 @@
   const attention = task => taskStatus(task)!=='已完成';
   const rangeLabel = value => value===null?'可获取全部历史':value===0?'最新交易日':`近${value}年`;
 
+  function setEnabled(value) {
+    enabled=value;
+    for(const element of [listButton,addButton,supplementButton])element.hidden=!value;
+  }
   async function refresh() {
-    if (!enabled) return;
-    const {items}=await api('tasks');
-    if (!enabled) return;
+    if (!permitted) return;
+    const sessionAtRequest=session;
+    let items;
+    try {
+      ({items}=await api('tasks'));
+    } catch (error) {
+      if (session===sessionAtRequest && ['stock_observation_closed','stock_maintenance_required','unauthorized'].includes(error.message)) {
+        setEnabled(false);tasks=[];renderStock();
+      }
+      throw error;
+    }
+    if (!permitted||session!==sessionAtRequest) return;
+    setEnabled(true);
     const before=new Map(tasks.map(task=>[task.task_id,task.current_version]));
     tasks=items;
     if (tasks.some(task=>before.has(task.task_id)&&task.current_version!==before.get(task.task_id)&&task.published)) {
@@ -282,22 +297,20 @@
   });
   const toolbar=$('#stock-view .sq-query-card .dq-actions')||$('#stock-view .toolbar');
   toolbar.append(listButton,addButton);
-  for(const element of [listButton,addButton,supplementButton])element.hidden=true;
+  setEnabled(false);
   window.StockObservation={rows,attachSupplement(actions,asset) {
     button(supplementButton,'补充数据',()=>openForm('supplement',asset.code));
     actions.insertBefore(supplementButton,actions.querySelector('[data-local-compare]'));
   }};
   window.addEventListener('trend-dashboard-overview',event=>{
     const allowed=event.detail.permissions?.includes('maintain_stock_observations');
-    if (!allowed||enabled) return;
-    enabled=true;
-    for(const element of [listButton,addButton,supplementButton])element.hidden=false;
+    if (!allowed||permitted) return;
+    permitted=true;
     refresh().catch(()=>{});
     timer=setInterval(()=>{if(!document.hidden&&!busy)refresh().catch(()=>{});},15000);
   });
   window.addEventListener('trend-dashboard-signed-out',()=>{
-    enabled=false;tasks=[];clearInterval(timer);
-    for(const element of [listButton,addButton,supplementButton])element.hidden=true;
+    permitted=false;session++;setEnabled(false);tasks=[];clearInterval(timer);
     for(const dialog of [form,drawer])if(dialog.open)dialog.close();
   });
 })();

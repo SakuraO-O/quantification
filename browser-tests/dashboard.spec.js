@@ -1672,3 +1672,15 @@ test('observation registration submits confirmed ranges and keeps an unpublished
   await expect(page.locator('#stock-body tr[data-index]')).toHaveCount(0);
   expect(state.unexpected).toEqual([]);
 });
+
+test('a closed observation intake leaves the published list available', async ({page}) => {
+  await mockBackend(page,{permissions:['view_dashboard','maintain_stock_observations']});
+  await page.route('**/quarterly-review/observation/tasks',route=>json(route,{error:'stock_observation_closed'},503));
+  const closed=page.waitForResponse(response=>response.url().includes('/observation/tasks'));
+  await login(page);
+  expect((await closed).status()).toBe(503);
+  await page.locator('[data-research-nav]').click();
+  await expect(page.locator('#stock-body')).toContainText('长江电力');
+  await expect(page.getByRole('button',{name:'新增观察股票',exact:true})).toBeHidden();
+  await expect(page.getByRole('button',{name:'数据任务',exact:true})).toBeHidden();
+});

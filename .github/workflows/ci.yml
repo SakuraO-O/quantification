@@ -10,7 +10,7 @@ on:
       acceptance_scope:
         description: "Production acceptance scope"
         type: choice
-        options: [full, comparison, performance, quarter_layout, stock_usability]
+        options: [full, comparison, performance, quarter_layout, stock_usability, stock_observation]
         default: full
   pull_request:
   push:

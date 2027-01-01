@@ -27,6 +27,9 @@ async function install(t) {
 test('registration is atomic, deduplicated and service-owned',async t=>{
   const db=await install(t);
   const register=(id,ranges={market:1,financial:10})=>rpc(db,'stock_observation_enqueue',['sz000001','add',ranges,'bank',id,'maintainer']);
+  assert.equal(await rpc(db,'stock_observation_is_open'),false);
+  await assert.rejects(register(request),/stock_observation_closed/);
+  await db.exec("update stock_observation_release set enabled=true");
   await assert.rejects(register(request,{valuation:1}),/stock_invalid_range/);
   await assert.rejects(rpc(db,'stock_observation_enqueue',['sh510300','add',{market:1},null,request,'maintainer']),/stock_identity_unavailable/);
   assert.equal((await db.query('select count(*)::int n from securities')).rows[0].n,1);
@@ -49,7 +52,10 @@ test('registration is atomic, deduplicated and service-owned',async t=>{
 
 test('source leases, automatic recovery and targeted retry retain successful steps',async t=>{
   const db=await install(t);
+  await db.exec("update stock_observation_release set enabled=true");
   const task=await rpc(db,'stock_observation_enqueue',['sz000001','add',{market:1,financial:3},null,request,'maintainer']);
+  await db.exec("update stock_observation_release set enabled=false");
+  await assert.rejects(rpc(db,'stock_task_retry',[task.task_id,'market']),/stock_observation_closed/);
   const coordinator=await rpc(db,'data_claim',[task.job_id]);
   const child=await rpc(db,'stock_task_begin_step',[task.job_id,coordinator.lease_token,'market']);
   assert.equal(child.category,'market');
@@ -68,6 +74,7 @@ test('source leases, automatic recovery and targeted retry retain successful ste
   await rpc(db,'stock_task_checkpoint',[retry.job_id,retry.lease_token,'financial',{status:'failed'}]);
   await rpc(db,'stock_task_checkpoint',[retry.job_id,retry.lease_token,'publish',{status:'failed'}]);
   await rpc(db,'data_finish',[retry.job_id,retry.lease_token,{status:'failed'}]);
+  await db.exec("update stock_observation_release set enabled=true");
   const resumed=await rpc(db,'stock_task_retry',[task.task_id,'publish']);
   assert.equal(resumed.steps.market.status,'succeeded');
   assert.equal(resumed.steps.financial.status,'failed');

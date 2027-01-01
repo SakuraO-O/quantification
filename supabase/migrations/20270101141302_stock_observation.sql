@@ -1,4 +1,22 @@
 -- Service-owned A-share identity cache and observation lifecycle.
+set local lock_timeout = '3s';
+
+create table public.stock_observation_release (
+ singleton boolean primary key default true check (singleton),
+ enabled boolean not null default false
+);
+insert into public.stock_observation_release(singleton) values(true);
+alter table public.stock_observation_release enable row level security;
+revoke all on public.stock_observation_release from public, anon, authenticated;
+grant select on public.stock_observation_release to service_role;
+
+create function public.stock_observation_is_open()
+returns boolean language sql stable set search_path='' as $$
+ select coalesce((select enabled from public.stock_observation_release where singleton), false)
+$$;
+revoke all on function public.stock_observation_is_open() from public, anon, authenticated;
+grant execute on function public.stock_observation_is_open() to service_role;
+
 create table public.stock_directory (
  symbol text primary key check (symbol ~ '^(sh|sz)[0-9]{6}$'),
  security_id uuid not null unique,
@@ -72,6 +90,8 @@ returns jsonb language plpgsql security definer set search_path='' as $$
 declare s public.securities; d public.stock_directory; t public.stock_observation_tasks;
  coordinator uuid; cats text[];
 begin
+ perform 1 from public.stock_observation_release where singleton and enabled for share;
+ if not found then raise exception 'stock_observation_closed'; end if;
  if p_request is null or p_actor is null or p_kind is null or p_kind not in ('add','supplement')
    or p_symbol is null or p_symbol !~ '^(sh|sz)[0-9]{6}$'
    or jsonb_typeof(p_ranges) is distinct from 'object' or p_ranges='{}' then
@@ -217,6 +237,8 @@ create function public.stock_task_retry(p_task uuid,p_step text)
 returns jsonb language plpgsql security definer set search_path='' as $$
 declare t public.stock_observation_tasks; j public.data_jobs; next_job uuid;
 begin
+ perform 1 from public.stock_observation_release where singleton and enabled for share;
+ if not found then raise exception 'stock_observation_closed'; end if;
  perform public.data_reap();
  select * into strict t from public.stock_observation_tasks where task_id=p_task;
  perform 1 from public.securities where security_id=t.security_id for update;
