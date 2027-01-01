@@ -151,6 +151,29 @@ class StockStore:
 
 
 class StockIngestionTest(unittest.TestCase):
+    def test_dynamic_daily_valuation_preserves_explicit_latest_day_scope(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from codex.trend_observer.ingestion import MarketSynchronizer
+        from codex.trend_observer.valuation_sources import STOCK_METHODS, ValuationBatch
+
+        dates = ["2025-12-11", "2026-12-10", "2026-12-11"]
+        store = StockStore([{"trade_date":day, "close":20} for day in dates])
+        for kind, field in STOCK_METHODS.items():
+            store.rows[(dates[-2],kind)] = {"trade_date":dates[-2], "valuation_type":kind, "source":"eastmoney",
+                                           "methodology":field, "value":10, "issue":None}
+        observations = [{"trade_date":day,"valuation_type":kind,"raw_field":field,"value":10,"issue":None}
+                        for day in dates[-2:] for kind, field in STOCK_METHODS.items()]
+        asset = {"symbol":"sz000001", "market":"CN", "asset_type":"股票", "dynamic_observation":True}
+        with patch("codex.trend_observer.ingestion.fetch_valuation_batch",return_value=
+                   ValuationBatch("eastmoney","https://datacenter-web.eastmoney.com","test",observations)) as fetch:
+            result = MarketSynchronizer(store).sync_stock_valuations(
+                asset,now=datetime(2026,12,13,12,tzinfo=ZoneInfo("Asia/Shanghai")),force=True)
+        self.assertEqual(result.status,"succeeded",result.message)
+        self.assertEqual(fetch.call_args.kwargs["start_date"],dates[-2])
+        self.assertEqual(fetch.call_args.kwargs["end_date"],dates[-1])
+        self.assertEqual({row["trade_date"] for row in store.rows.values()},set(dates[-2:]))
+
     def test_independent_metrics_repair_and_repeat_are_idempotent(self):
         from datetime import datetime
         from zoneinfo import ZoneInfo
@@ -215,7 +238,7 @@ class ValuationUpgradeTest(unittest.TestCase):
         from codex.trend_observer.ingestion import SyncResult
         stock={"symbol":"sh600900","asset_type":"股票","market":"CN"}
         store=Mock()
-        with patch("codex.trend_observer.valuation_upgrade.active_assets",return_value=[stock]), \
+        with patch("codex.trend_observer.valuation_upgrade.configured_assets",return_value=[stock]), \
              patch("codex.trend_observer.valuation_upgrade.MarketSynchronizer") as synchronizer, \
              patch("codex.trend_observer.valuation_upgrade.refresh_model") as refresh:
             synchronizer.return_value.sync_stock_valuations.return_value=SyncResult("sh600900","v","partial",10,5,message="PB缺失")
@@ -232,7 +255,7 @@ class ValuationUpgradeTest(unittest.TestCase):
         from codex.trend_observer.ingestion import SyncResult
         assets=[{"symbol":"sh600900","asset_type":"股票","market":"CN"},
                 {"symbol":"sh600036","asset_type":"股票","market":"CN"}]
-        with patch("codex.trend_observer.valuation_upgrade.active_assets",return_value=assets), \
+        with patch("codex.trend_observer.valuation_upgrade.configured_assets",return_value=assets), \
              patch("codex.trend_observer.valuation_upgrade.MarketSynchronizer") as synchronizer, \
              patch("codex.trend_observer.valuation_upgrade.refresh_model",side_effect=[RuntimeError("timeout"),{}]) as refresh:
             synchronizer.return_value.sync_stock_valuations.return_value=SyncResult("stock","v","succeeded",10,0)

@@ -186,7 +186,7 @@ async function mockBackend(page, options = {}) {
       return json(route, {
         version: 'local-fixed-version-1', generated_at: '2026-10-10T10:00:00Z',
         runtime: state.runtime || null, market_dates: state.marketDates || [], publication: state.publication || {label:'数据正常',tone:'good',markets:[],details:[]},
-        completeness: { asset_catalog_valid: true }, permissions: ['view_dashboard', 'view_fundamentals', 'edit_configuration'],
+        completeness: { asset_catalog_valid: true }, permissions: state.permissions||['view_dashboard', 'view_fundamentals', 'edit_configuration'],
         review: state.reviewSummary,
         assets: state.incompleteCatalog ? assets.slice(0, 1) : (state.customAssets || assets),
         style_compass: state.styleCompass || [], allocation: state.allocation
@@ -235,7 +235,7 @@ async function mockBackend(page, options = {}) {
       return json(route, { allocation_type: payload.allocation_type, data_date: payload.data_date,
         version: state.writes.length, allocation: state.allocation });
     }
-    if (['/', '/dashboard_compare.js', '/dashboard_compare.css', '/dashboard_data_query.js', '/dashboard_data_query.css', '/dashboard_stock_query.js', '/dashboard_stock_query.css', '/dashboard_research.js', '/dashboard_research.css', '/dashboard_cache.js', '/dashboard_review.js', '/dashboard_review.css', '/dashboard_auth.js', '/dashboard_quarterly.js', '/dashboard_annual.js', '/dashboard_annual.css', '/dashboard_runtime.js'].includes(url.pathname)) return route.continue();
+    if (['/', '/dashboard_compare.js', '/dashboard_compare.css', '/dashboard_data_query.js', '/dashboard_data_query.css', '/dashboard_stock_query.js', '/dashboard_stock_query.css', '/dashboard_stock_observation.css', '/dashboard_stock_observation.js', '/dashboard_research.js', '/dashboard_research.css', '/dashboard_cache.js', '/dashboard_review.js', '/dashboard_review.css', '/dashboard_auth.js', '/dashboard_quarterly.js', '/dashboard_annual.js', '/dashboard_annual.css', '/dashboard_runtime.js'].includes(url.pathname)) return route.continue();
     state.unexpected.push(`${request.method()} ${url.pathname}`);
     return route.abort();
   });
@@ -1633,4 +1633,54 @@ test('comparison picker freezes opening order through selection, limits and sear
   await expect(dialog).toBeHidden();await expect(page.locator('.nc-chips [data-open-stock]')).toHaveText(['长江电力','招商银行']);
   await expect(page.locator('.nc-matrix')).toBeVisible();
   expect(errors).toEqual([]);expect(state.unexpected).toEqual([]);
+});
+
+test('observation registration submits confirmed ranges and keeps an unpublished stock out of detail navigation', async ({page}) => {
+  const state=await mockBackend(page,{permissions:['view_dashboard','maintain_stock_observations']});
+  let task=null;
+  const stock={symbol:'sz000001',name:'平安银行',listing_date:'1991-04-03',industry:'银行'};
+  await page.route('**/quarterly-review/observation/**',route=>{
+    const url=new URL(route.request().url());
+    if(url.pathname.endsWith('/identify')){
+      expect(url.searchParams.get('code')).toBe('000001.SZ');
+      return json(route,{stock,registered:false,tasks:[],coverage:{}});
+    }
+    if(url.pathname.endsWith('/submit')){
+      const {ranges,kind,template,symbol}=route.request().postDataJSON();
+      expect({ranges,kind,template,symbol}).toEqual({ranges:{market:1,valuation:1,financial:10,dividend:null},kind:'add',template:'bank',symbol:'sz000001'});
+      task={...stock,task_id:'task-one',kind,ranges,created_at:'2027-01-01T06:00:00Z',state:'queued',steps:{},
+        published:false,pending_financial:0,pending_dividend:0};
+      return json(route,{task_id:'task-one'});
+    }
+    return json(route,{items:task?[task]:[]});
+  });
+  await login(page);
+  await page.locator('[data-research-nav]').click();
+  await page.getByRole('button',{name:'新增观察股票'}).click();
+  const form=page.locator('#stock-observation-form');
+  await form.getByRole('textbox',{name:'股票代码'}).fill('000001.SZ');
+  await form.getByRole('button',{name:'识别股票'}).click();
+  await expect(form).toContainText('平安银行');
+  await expect(form).toContainText('长期趋势可能不足240个有效交易日');
+  await form.getByRole('button',{name:'确认新增'}).click();
+  const drawer=page.locator('#stock-observation-tasks');
+  await expect(drawer).toContainText('初始化中');
+  await expect(drawer.getByRole('button',{name:'查看股票'})).toHaveCount(0);
+  await drawer.getByRole('button',{name:'关闭'}).click();
+  await page.locator('#stock-search').fill('000001');
+  await expect(page.locator('#stock-body')).toContainText('平安银行');
+  await expect(page.locator('#stock-body tr[data-index]')).toHaveCount(0);
+  expect(state.unexpected).toEqual([]);
+});
+
+test('a closed observation intake leaves the published list available', async ({page}) => {
+  await mockBackend(page,{permissions:['view_dashboard','maintain_stock_observations']});
+  await page.route('**/quarterly-review/observation/tasks',route=>json(route,{error:'stock_observation_closed'},503));
+  const closed=page.waitForResponse(response=>response.url().includes('/observation/tasks'));
+  await login(page);
+  expect((await closed).status()).toBe(503);
+  await page.locator('[data-research-nav]').click();
+  await expect(page.locator('#stock-body')).toContainText('长江电力');
+  await expect(page.getByRole('button',{name:'新增观察股票',exact:true})).toBeHidden();
+  await expect(page.getByRole('button',{name:'数据任务',exact:true})).toBeHidden();
 });

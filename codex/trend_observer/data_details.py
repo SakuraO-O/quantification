@@ -138,8 +138,13 @@ def refresh_model(store, sid):
 def execute_job(store, job):
     from .fundamental_sources import FundamentalSynchronizer, FundamentalSource, _stock_code, _market_suffix, _source_timeout, SOURCE_TIMEOUT_SECONDS
     from .ingestion import MarketSynchronizer
+    from .assets import configured_assets
+    if job['category'] == 'observation':
+        from .stock_tasks import execute_stock_task
+        return execute_stock_task(store, job)
     sid = job['security_id']
-    asset = next((row for row in active_assets() if security_id(row['symbol'], row['market']) == sid), None)
+    asset = next((row for row in configured_assets(store, include_initializing=True)
+                  if security_id(row['symbol'], row['market']) == sid), None)
     previous = getattr(store, 'data_job_context', None)
     store.data_job_context = (job['job_id'], job['lease_token'])
     before_hash = None
@@ -168,7 +173,11 @@ def execute_job(store, job):
             result = {'status': 'succeeded', 'message': '来源连接恢复，尚未重新获取并入库'}
         elif job['category'] == 'market':
             outcome = MarketSynchronizer(store).sync_asset(asset, retry=True)
-            valuation = MarketSynchronizer(store).sync_stock_valuations(asset)
+            if 'valuation' in asset.get('enabled', ('valuation',)):
+                valuation = MarketSynchronizer(store).sync_stock_valuations(asset)
+            else:
+                from .ingestion import SyncResult
+                valuation = SyncResult(asset['symbol'], 'valuation', 'skipped', message='未启用估值更新')
             refresh_model(store, sid)
             result = {'status': ('failed' if outcome.status == 'failed' and valuation.status == 'failed' else 'partial') if outcome.status == 'failed' or valuation.status in ('partial','failed') else outcome.status, 'rows_received': outcome.rows_received,
                       'rows_changed': outcome.rows_changed, 'first_affected_date': outcome.first_affected_date,
@@ -183,7 +192,16 @@ def execute_job(store, job):
             valuation_rows = store.select('valuation_daily', select='ingestion_source_record_id', filters={'security_id': f'eq.{sid}'}, order='trade_date.desc', limit=2)
             result['source_ids'] += [row['ingestion_source_record_id'] for row in valuation_rows if row.get('ingestion_source_record_id')]
         else:
-            outcome = FundamentalSynchronizer(store).sync_category(asset, job['category'])
+            sync = FundamentalSynchronizer(store)
+            if asset.get('dynamic_observation'):
+                # Refresh the latest reports and calculation dependencies.
+                # Older windows are extended through explicit stock tasks.
+                from datetime import datetime
+                from .config import MARKET_TIMEZONE
+                current = store.last_completed_trading_date("CN", datetime.now(MARKET_TIMEZONE))
+                outcome = sync.sync_category(asset, job['category'], scope=(1, current))
+            else:
+                outcome = sync.sync_category(asset, job['category'])
             refresh_model(store, sid)
             result = outcome
     except Exception as exc:

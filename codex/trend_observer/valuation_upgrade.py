@@ -1,17 +1,17 @@
 """Explicit release backfill; does not fetch prices, fundamentals, or send messages."""
-from .assets import active_assets, security_id
+from .assets import active_assets, configured_assets, security_id
 from .ingestion import MarketSynchronizer
 from .data_details import refresh_model
 
 
 def upgrade_valuations(store):
     sync = MarketSynchronizer(store)
-    assets = active_assets()
+    assets = configured_assets(store)
     run = store.start_run("valuation_sync", "manual")
     failures = []
     changed = 0
     for asset in assets:
-        if asset["asset_type"] != "股票":
+        if asset["asset_type"] != "股票" or "valuation" not in asset.get("enabled", ("valuation",)):
             continue
         result = sync.sync_stock_valuations(asset)
         changed += result.rows_changed

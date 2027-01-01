@@ -258,6 +258,8 @@
       if(stockSort.key)rows.sort((a,b)=>{const av=a[stockSort.key],bv=b[stockSort.key];return av==null&&bv==null?0:av==null?1:bv==null?-1:(av-bv)*(stockSort.dir==='asc'?1:-1)});
       document.querySelectorAll('[data-stock-sort]').forEach(btn=>{const active=btn.dataset.stockSort===stockSort.key;btn.classList.toggle('active',active);const label=btn.textContent.replace(/[ ↕↑↓]+$/,'');btn.textContent=label;btn.parentElement.setAttribute('aria-sort',active?(stockSort.dir==='asc'?'ascending':'descending'):'none')});
       document.querySelector('#stock-body').innerHTML=rows.length?rows.map(a=>`<tr class="clickable-row" tabindex="0" data-type="stock" data-index="${a._i}"><td class="asset-cell"><b>${escapeHtml(a.name)}</b><small>${escapeHtml(a.code)}</small></td><td>${escapeHtml(a.date)}${a.dataStatus==='delayed'?'<small class="detail-issue">数据延迟</small>':''}</td><td class="num">${num(a.close)}</td><td class="num">${returnCell(a.day)}</td><td class="num">${stockValuationCell(a,"pe")}</td><td class="num">${stockValuationCell(a,"pb")}</td><td class="num" title="${escapeHtml(a.dividendYieldIssue||'')}">${a.yield==null?'—':Number(a.yield).toFixed(2)+'%'}${a.yield===0&&a.div===0?'<small class="detail-muted">已核实零分红</small>':''}</td><td class="num" title="${escapeHtml(a.dividendYieldIssue||a.dividendReferenceIssue||'')}">${dividendAmount(a.div)}<small class="detail-muted">${escapeHtml(a.dividendFiscalYear||'—')}年度</small></td><td>${stockState(a.advice,true)}</td>${[a.status,a.short,a.mid,a.long].map(value=>`<td>${stockState(value)}</td>`).join('')}${[a.ytd,a.w,a.m,a.y,a.y3].map(v=>`<td class="num">${returnCell(v)}</td>`).join('')}<td title="${escapeHtml(a.reportIssue||'')}">${escapeHtml(reportPeriodLabel(a.period))}${a.reportIssue?'<small class="detail-issue">来源待更新</small>':''}</td></tr>`).join(''):'<tr><td colspan="19" class="stock-empty">暂无符合条件的股票。 <button type="button" class="dq-link" data-sq-empty-clear>清除条件</button></td></tr>';
+      window.StockObservation?.rows(document.querySelector('#stock-body'),q,adv.length||an||
+        document.querySelector('#stock-industry')?.value||document.querySelector('#stock-state-filter')?.value);
     }
     function visibleDetailIndices(type){if(type==='stock'&&window.StockResearch?.active())return window.StockResearch.indices();return [...document.querySelectorAll(`#${type}-body tr[data-type="${type}"]`)].map(row=>Number(row.dataset.index))}
     function navigateDetail(delta){const list=visibleDetailIndices(detailType),next=list[list.indexOf(detailIndex)+delta];if(next!=null)openDetail(detailType,next)}
@@ -341,5 +343,7 @@
 <script src="./dashboard_stock_query.js"></script>
 <link rel="stylesheet" href="./dashboard_compare.css">
 <script src="./dashboard_compare.js"></script>
+<link rel="stylesheet" href="./dashboard_stock_observation.css">
+<script src="./dashboard_stock_observation.js"></script>
 </body>
 </html>

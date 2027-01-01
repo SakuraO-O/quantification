@@ -205,7 +205,7 @@ class MarketSynchronizer:
             record_issue(key, "valuation_ingestion_failed", str(exc))
             return record_run_item(SyncResult(asset["symbol"], key, "failed", message=str(exc)))
 
-    def sync_stock_valuations(self, asset, *, now=None, force=False):
+    def sync_stock_valuations(self, asset, *, now=None, force=False, latest_only=False, cutoff=None):
         from .valuation_sources import STOCK_METHODS, stock_value
         now = now or datetime.now(MARKET_TIMEZONE)
         sid = security_id(asset["symbol"], asset["market"])
@@ -215,15 +215,20 @@ class MarketSynchronizer:
             prices = self.store.history(sid)
             if not prices:
                 return SyncResult(asset["symbol"], key, "skipped", message="缺少已结束的行情日")
-            completed = expected_market_date(asset["market"], now, self.is_trading_day)
+            completed = cutoff or expected_market_date(asset["market"], now, self.is_trading_day)
             prices = [row for row in prices if str(row["trade_date"]) <= completed.isoformat()
                       and row.get("close") is not None and math.isfinite(float(row["close"])) and float(row["close"]) > 0]
             if not prices:
                 return SyncResult(asset["symbol"], key, "skipped", message="缺少已结束的有效行情日")
             end = max(str(row["trade_date"]) for row in prices)
-            floor = (pd.Timestamp(end) - pd.DateOffset(years=1)).date().isoformat()
-            expected = sorted({str(row["trade_date"]) for row in prices if floor <= str(row["trade_date"]) <= end})
+            floor = end if latest_only else (pd.Timestamp(end) - pd.DateOffset(years=1)).date().isoformat()
             existing_rows = self.store.select("valuation_daily", filters={"security_id": f"eq.{sid}"}, order="trade_date.asc")
+            if asset.get("dynamic_observation") and cutoff is None:
+                # Day-to-day updates advance from the range already admitted
+                # by a task. An explicit historical request owns widening it.
+                floor = max(floor, min((str(row["trade_date"]) for row in existing_rows
+                                        if str(row["trade_date"]) <= end), default=end))
+            expected = sorted({str(row["trade_date"]) for row in prices if floor <= str(row["trade_date"]) <= end})
             if any(row.get("source") != "eastmoney" for row in existing_rows):
                 raise ValueError("股票估值来源切换须先人工迁移，禁止混合口径")
             existing = {(str(row["trade_date"]), row["valuation_type"]): row for row in existing_rows}
@@ -353,14 +358,15 @@ class MarketSynchronizer:
         # market_calendars can later provide exact dates without changing the API.
         return latest - timedelta(days=4) if latest else None
 
-    def sync_asset(self, asset: dict, *, now: datetime | None = None, force: bool = False, run_id: str | None = None, retry: bool = False) -> SyncResult:
+    def sync_asset(self, asset: dict, *, now: datetime | None = None, force: bool = False, run_id: str | None = None,
+                   retry: bool = False, history_years: int | None = None, cutoff: date | None = None) -> SyncResult:
         now = now or datetime.now(MARKET_TIMEZONE)
         key = self.dataset_key(asset)
         def calendar(market, day):
             value = self.store.calendar_is_trading_day(market, day)
             return self.is_trading_day(market, day) if value is None else value
 
-        expected_date = expected_market_date(asset["market"], now, calendar)
+        expected_date = cutoff or expected_market_date(asset["market"], now, calendar)
         watermark = self.store.get_watermark(key)
         sid = security_id(asset["symbol"], asset["market"])
         signal_state = self.store.latest_signal_state(sid)
@@ -374,10 +380,10 @@ class MarketSynchronizer:
                 and _as_date(signal_state["trade_date"]) >= _as_date(latest_date)
             )
 
-        if not retry and watermark and watermark.get("status") == "backoff" and watermark.get("next_retry_at") and pd.Timestamp(watermark["next_retry_at"]) > pd.Timestamp(now):
+        if history_years is None and not retry and watermark and watermark.get("status") == "backoff" and watermark.get("next_retry_at") and pd.Timestamp(watermark["next_retry_at"]) > pd.Timestamp(now):
             return SyncResult(asset["symbol"], key, "skipped", message="退避中")
         if (
-            not force and not retry
+            history_years is None and not force and not retry
             and watermark
             and watermark.get("database_latest_date") == expected_date.isoformat()
             and watermark.get("status") == "normal"
@@ -388,13 +394,25 @@ class MarketSynchronizer:
         # A manual force run is the one-time, full-history repair path for the
         # stock three-year window.  Normal scheduled runs remain incremental.
         start_date = None if force and asset["asset_type"] == "股票" else self._start_date(watermark)
+        existing_records = None
+        if history_years is None and asset.get("dynamic_observation"):
+            existing_records = self.store.history(sid)
+            if existing_records:
+                stored_start = date.fromisoformat(min(row["trade_date"] for row in existing_records))
+                start_date = max(start_date or stored_start, stored_start)
+        if history_years is not None:
+            from .stock_ranges import price_start
+            if asset["asset_type"] != "股票" or history_years not in (1, 3, 5):
+                raise ValueError("无效的股票行情范围")
+            start_date = price_start(expected_date, history_years, asset.get("listing_date"))
         try:
-            existing_records = None
             existing_by_date = {}
             with make_session() as session:
-                incoming = fetch_history(session, asset, start_date=start_date, expected_date=expected_date)
-                if asset["asset_type"] == "股票" and start_date is not None and history_is_current(incoming, expected_date):
-                    existing_records = self.store.history(sid)
+                incoming = fetch_history(session, asset, start_date=start_date, expected_date=expected_date,
+                                         **({"allow_older": True} if history_years is not None else {}))
+                if asset["asset_type"] == "股票" and start_date is not None and not incoming.empty:
+                    if existing_records is None:
+                        existing_records = self.store.history(sid)
                     existing_by_date = {row["trade_date"]: row for row in existing_records}
                     # A new ex-date revises *all* older qfq closes.  An
                     # overlap revision is the signal to refresh the entire
@@ -407,11 +425,14 @@ class MarketSynchronizer:
                     unknown_basis = any(row.get("adjustment_method") != "qfq" for row in existing_records)
                     if revised_overlap or unknown_basis:
                         try:
-                            full = fetch_history(session, asset, start_date=None, expected_date=expected_date)
+                            repair_start = None if history_years is None and not asset.get("dynamic_observation") else min(
+                                start_date, date.fromisoformat(min(existing_by_date, default=start_date.isoformat()))
+                            )
+                            full = fetch_history(session, asset, start_date=repair_start, expected_date=expected_date)
                             if not history_is_current(completed_history(full, expected_date), expected_date):
                                 raise ValueError("完整复权历史未覆盖最新已完成交易日")
                             incoming = full
-                            start_date = None
+                            start_date = repair_start
                         except Exception as exc:
                             # Persisting only the overlap would mix old and
                             # newly rebased qfq closes in the signal history.
@@ -430,19 +451,36 @@ class MarketSynchronizer:
             incoming = completed_history(incoming, expected_date)
             if incoming.empty:
                 raise ValueError("来源未返回有效行情")
-            if not history_is_current(incoming, expected_date):
+            if history_years is None and not history_is_current(incoming, expected_date):
                 raise ValueError(f"行情日期滞后: 应有 {expected_date}，来源最新 {incoming['date'].max().date()}")
             actual_source = incoming.attrs.get("source_provider", asset["provider"])
             adjustment_method = incoming.attrs.get("adjustment_method", "source")
+            listing_session_basis = False
             if asset["asset_type"] == "股票" and adjustment_method != "qfq":
-                raise ValueError("股票前复权行情不可用，不能用未复权价格生成趋势")
+                # The first and only completed listing session has an identity
+                # forward-adjustment factor at its own cutoff. Require the
+                # exchange listing date and matching closes from both paths.
+                listing_session_basis = (
+                    history_years is not None and adjustment_method == "raw"
+                    and asset.get("listing_date") == expected_date.isoformat()
+                    and len(incoming) == 1 and incoming.iloc[0]["date"].date() == expected_date
+                    and raw_prices is not None and len(raw_prices) == 1
+                    and raw_prices.iloc[0]["date"].date() == expected_date
+                    and (_finite(incoming.iloc[0]["close"]) or 0) > 0
+                    and _same_number(incoming.iloc[0]["close"], raw_prices.iloc[0]["close"])
+                )
+                if not listing_session_basis:
+                    raise ValueError("股票前复权行情不可用，不能用未复权价格生成趋势")
+                adjustment_method = "qfq"
             diagnostics = list(incoming.attrs.get("source_diagnostics", []))
+            if listing_session_basis:
+                diagnostics.append("上市首日为唯一已结束交易日，双接口收盘一致，按当日基准计算")
             if raw_error:
                 diagnostics.append(raw_error)
             incoming = incoming.sort_values("date").drop_duplicates("date", keep="last").reset_index(drop=True)
             if existing_records is None:
                 existing_records = self.store.history(sid)
-                existing_by_date = {row["trade_date"]: row for row in existing_records}
+            existing_by_date = {row["trade_date"]: row for row in existing_records}
             if asset["asset_type"] == "股票":
                 raw_by_date = {} if raw_prices is None else dict(zip(raw_prices["date"], raw_prices["close"]))
                 incoming["raw_close"] = incoming["date"].map(raw_by_date)
@@ -517,7 +555,8 @@ class MarketSynchronizer:
                         "content_hash": incoming_hash,
                         "request_params": {"symbol": asset["symbol"], "adjustment": adjustment_method,
                                            "start": str(incoming.iloc[0]["date"].date()), "end": source_latest_date},
-                        "metadata": {"title": "前复权行情快照", "volume_unit": incoming.attrs.get("volume_unit")},
+                        "metadata": {"title": "前复权行情快照", "volume_unit": incoming.attrs.get("volume_unit"),
+                                     **({"adjustment_basis": "first_listing_session_identity"} if listing_session_basis else {})},
                     })
                     raw_ids = {}
                     fetched_raw_dates = set() if raw_prices is None else {day.date().isoformat() for day, value in raw_by_date.items() if pd.notna(value)}
@@ -611,7 +650,7 @@ class MarketSynchronizer:
                     result = scheduled_source(self.store, asset, "market", trigger_type)
                 else:
                     result = self.sync_asset(asset, now=now, force=force, run_id=run_id)
-                    if asset.get("asset_type") == "股票":
+                    if asset.get("asset_type") == "股票" and "valuation" in asset.get("enabled", ("valuation",)):
                         valuation = self.sync_stock_valuations(asset, now=now, force=force)
                         results.append(valuation)
                         self.store.add_run_item(run_id, dataset_key=valuation.dataset_key, status=valuation.status,

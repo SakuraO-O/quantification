@@ -15,7 +15,7 @@ const secret = process.env.SUPABASE_SECRET_KEY;
 assert(secret, 'Missing production server key');
 assert.equal(config.supabaseUrl, process.env.SUPABASE_URL?.replace(/\/$/, ''));
 const revision = process.env.GITHUB_SHA || 'acceptance';
-for (const file of ['dashboard_example.html', 'dashboard_config.js', 'dashboard_auth.js', 'dashboard_quarterly.js', 'dashboard_runtime.js', 'dashboard_review.js', 'dashboard_cache.js', 'dashboard_review.css', 'dashboard_annual.js', 'dashboard_annual.css', 'dashboard_research.js', 'dashboard_research.css', 'dashboard_data_query.js', 'dashboard_data_query.css', 'dashboard_stock_query.js', 'dashboard_stock_query.css', 'dashboard_compare.js', 'dashboard_compare.css']) {
+for (const file of ['dashboard_example.html', 'dashboard_config.js', 'dashboard_auth.js', 'dashboard_quarterly.js', 'dashboard_runtime.js', 'dashboard_review.js', 'dashboard_cache.js', 'dashboard_review.css', 'dashboard_annual.js', 'dashboard_annual.css', 'dashboard_research.js', 'dashboard_research.css', 'dashboard_data_query.js', 'dashboard_data_query.css', 'dashboard_stock_query.js', 'dashboard_stock_query.css', 'dashboard_stock_observation.css', 'dashboard_stock_observation.js', 'dashboard_compare.js', 'dashboard_compare.css']) {
   const path = file === 'dashboard_example.html' ? 'index.html' : file;
   const response = await fetch(`${pageUrl}${path}?verify=${revision}`, {signal:AbortSignal.timeout(30000)});
   assert(response.ok, `Deployed asset unavailable: ${file}`);
@@ -124,7 +124,7 @@ try {
   let releaseHistory;
   const historyGate = new Promise(resolve => {releaseHistory=resolve;});
   const scope = process.env.ACCEPTANCE_SCOPE;
-  let holdHistory = !['quarter_layout','stock_usability'].includes(scope);
+  let holdHistory = !['quarter_layout','stock_usability','stock_observation'].includes(scope);
   await page.route('**/*', async route => {
     const request = route.request();
     const url = new URL(request.url());
@@ -138,6 +138,27 @@ try {
     }
     return route.continue();
   });
+  if (scope === 'stock_observation') {
+    const overviewRead = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/dashboard-api/overview'));
+    await page.goto(`${pageUrl}?verify=${revision}#research`, {waitUntil:'domcontentloaded'});
+    const overviewResponse = await overviewRead;
+    assert.equal(overviewResponse.status(),200);
+    const overview = await overviewResponse.json();
+    assert.equal(overview.completeness.asset_catalog_valid,true);
+    await expect(page.locator('#stock-body tr[data-index]').filter({hasText:'紫金矿业'})).toBeVisible();
+    await page.getByRole('button',{name:'新增观察股票',exact:true}).click();
+    const dialog = page.locator('#stock-observation-form');
+    await dialog.getByRole('textbox',{name:'股票代码'}).fill('000001.SZ');
+    await dialog.getByRole('button',{name:'识别股票'}).click();
+    await expect(dialog).toContainText('平安银行');
+    await dialog.getByRole('button',{name:'关闭',exact:true}).click();
+    await page.getByRole('button',{name:/^数据任务/}).click();
+    await expect(page.locator('#stock-observation-tasks')).toBeVisible();
+    await expect(page.locator('#stock-observation-tasks')).not.toContainText('正在查询任务');
+    assert.deepEqual(errors,[]);
+    console.log(JSON.stringify({stock_observation_acceptance:'passed',version:overview.version,assets:overview.assets.length}));
+    return;
+  }
   if (scope === 'quarter_layout' || scope === 'stock_usability') {
     const result = await (scope === 'stock_usability' ? verifyStockUsability(page) : verifyQuarterLayout(page));
     assert.deepEqual(errors, []);

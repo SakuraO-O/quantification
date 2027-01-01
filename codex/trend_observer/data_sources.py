@@ -500,10 +500,11 @@ def fetch_cnindex(session, symbol, start_date=None):
     return frame
 
 
-def fetch_history(session, asset, start_date=None, expected_date=None):
+def fetch_history(session, asset, start_date=None, expected_date=None, *, allow_older=False):
     provider = asset["provider"]
     if provider == "tencent" and asset["asset_type"] == "股票":
         errors = []
+        fallback = None
         for source, fetcher in [("eastmoney", fetch_eastmoney_stock), ("tencent", fetch_tencent)]:
             try:
                 history = completed_history(fetcher(session, asset["symbol"], start_date=start_date), expected_date)
@@ -511,10 +512,15 @@ def fetch_history(session, asset, start_date=None, expected_date=None):
                     result = with_source(history, source)
                     result.attrs["source_diagnostics"] = errors
                     return result
+                if allow_older and not history.empty and (fallback is None or history["date"].max() > fallback["date"].max()):
+                    fallback = with_source(history, source)
                 latest = None if history.empty else history['date'].max().date()
                 errors.append(f"{source}: 最新 {latest}，应有 {expected_date}，行数 {len(history)}")
             except Exception as exc:
                 errors.append(f"{source}: {exc}")
+        if fallback is not None:
+            fallback.attrs["source_diagnostics"] = errors
+            return fallback
         raise ValueError("股票行情未达到完整性要求: " + "; ".join(errors))
     if provider == "tencent":
         return with_source(fetch_tencent(session, asset["symbol"], start_date=start_date), "tencent")

@@ -7,7 +7,7 @@ import os
 from datetime import datetime
 
 from .config import MARKET_TIMEZONE
-from .assets import active_assets, asset_by_symbol, provider_symbol_rows, security_id, security_rows
+from .assets import active_assets, asset_by_symbol, configured_assets, provider_symbol_rows, security_id, security_rows
 from .dashboard_versions import DashboardPublisher
 from .dispatch import dispatch_morning_report
 from .fundamental_sources import FundamentalSynchronizer
@@ -17,7 +17,7 @@ from .supabase_store import SupabaseStore
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="趋势观察台数据管道。")
-    parser.add_argument("command", choices=("rebuild-index-signals", "upgrade-valuations", "data-project", "data-drain", "begin-batch", "retry-morning-publication", "sync-security-metadata", "bootstrap", "onboard-stock", "sync-market", "sync-valuation", "sync-fundamentals", "rebuild-gem100", "rebuild-manual-index", "publish-dashboard", "review-publish", "dispatch-feishu"))
+    parser.add_argument("command", choices=("rebuild-index-signals", "upgrade-valuations", "data-project", "data-drain", "begin-batch", "retry-morning-publication", "sync-security-metadata", "sync-stock-directory", "bootstrap", "onboard-stock", "sync-market", "sync-valuation", "sync-fundamentals", "rebuild-gem100", "rebuild-manual-index", "publish-dashboard", "review-publish", "dispatch-feishu"))
     parser.add_argument("--data-job")
     parser.add_argument("--review-job")
     parser.add_argument("--review-attempt", type=int)
@@ -58,7 +58,7 @@ class PartialSyncError(RuntimeError):
 
 def run_market_sync(store: SupabaseStore, market: str | None, force: bool, trigger: str) -> None:
     run_bootstrap(store)
-    assets = [asset for asset in active_assets() if not market or asset["market"] == market]
+    assets = [asset for asset in configured_assets(store) if not market or asset["market"] == market]
     synchronizer = MarketSynchronizer(store)
     results = synchronizer.sync_assets(assets, force=force, trigger_type=trigger)
     for item in results:
@@ -133,12 +133,16 @@ def main(argv=None):
             run_market_sync(store, args.market, args.force, args.trigger)
         elif args.command == "sync-valuation":
             run_bootstrap(store)
-            assets = [asset for asset in active_assets() if not args.market or asset["market"] == args.market]
+            assets = [asset for asset in configured_assets(store) if not args.market or asset["market"] == args.market]
+            assets = [asset for asset in assets if "valuation" in asset.get("enabled", ("valuation",))]
             results = MarketSynchronizer(store).sync_valuations(assets, force=args.force, trigger_type=args.trigger)
             for item in results:
                 print(f"估值 {item.asset}｜{item.status}｜接收 {item.rows_received} 行｜变化 {item.rows_changed} 行｜{item.message}")
             if any(item.status == "failed" for item in results):
                 raise PartialSyncError("部分估值同步失败，请检查 ingestion_run_items 与 ingestion_watermarks。")
+        elif args.command == "sync-stock-directory":
+            from .stock_directory import refresh_stock_directory
+            print(refresh_stock_directory(store))
         elif args.command == "sync-security-metadata":
             run_bootstrap(store)
             results = FundamentalSynchronizer(store).sync_listing_dates(force=args.force)
@@ -148,7 +152,7 @@ def main(argv=None):
                 raise PartialSyncError("部分上市日期未取得，保留现有年份范围")
         elif args.command == "sync-fundamentals":
             run_bootstrap(store)
-            results = FundamentalSynchronizer(store).sync_assets(active_assets(), force=args.force, trigger_type=args.trigger)
+            results = FundamentalSynchronizer(store).sync_assets(configured_assets(store), force=args.force, trigger_type=args.trigger)
             for item in results:
                 print(f"基本面 {item.asset}｜{item.status}｜接收 {item.rows_received} 项｜变化 {item.rows_changed} 项｜{item.message}")
             if any(item.status == "failed" for item in results):

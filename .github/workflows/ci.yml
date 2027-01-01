@@ -10,7 +10,7 @@ on:
       acceptance_scope:
         description: "Production acceptance scope"
         type: choice
-        options: [full, comparison, performance, quarter_layout, stock_usability]
+        options: [full, comparison, performance, quarter_layout, stock_usability, stock_observation]
         default: full
   pull_request:
   push:
@@ -45,6 +45,7 @@ jobs:
           node --check codex/dashboard_review.js
           node --check codex/dashboard_data_query.js
           node --check codex/dashboard_stock_query.js
+          node --check codex/dashboard_stock_observation.js
           node --check codex/dashboard_compare.js
           node --test tests/compare.test.mjs
 
