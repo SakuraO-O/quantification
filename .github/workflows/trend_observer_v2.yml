@@ -17,7 +17,7 @@ on:
         required: true
         default: "sync-market"
         type: choice
-        options: ["rebuild-index-signals", "upgrade-valuations", "sync-security-metadata", "bootstrap", "sync-market", "sync-valuation", "sync-fundamentals", "rebuild-gem100", "rebuild-manual-index", "publish-dashboard", "review-publish", "dispatch-feishu"]
+        options: ["rebuild-index-signals", "upgrade-valuations", "sync-security-metadata", "bootstrap", "onboard-stock", "sync-market", "sync-valuation", "sync-fundamentals", "rebuild-gem100", "rebuild-manual-index", "publish-dashboard", "review-publish", "dispatch-feishu"]
       review_job:
         description: "Quarterly publication request ID"
         required: false
@@ -27,10 +27,9 @@ on:
         required: false
         type: string
       symbol:
-        description: "Manual PE index for rebuild-manual-index"
+        description: "Stock for onboard-stock, or supported index for rebuild-manual-index"
         required: false
-        type: choice
-        options: ["", "sz399006", "980092", "hkHSTECH", "hkHSI"]
+        type: string
       market:
         description: "Optional market for sync-market"
         required: false

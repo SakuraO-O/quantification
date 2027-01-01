@@ -7,7 +7,7 @@ import os
 from datetime import datetime
 
 from .config import MARKET_TIMEZONE
-from .assets import active_assets, provider_symbol_rows, security_rows
+from .assets import active_assets, asset_by_symbol, provider_symbol_rows, security_id, security_rows
 from .dashboard_versions import DashboardPublisher
 from .dispatch import dispatch_morning_report
 from .fundamental_sources import FundamentalSynchronizer
@@ -17,12 +17,12 @@ from .supabase_store import SupabaseStore
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="趋势观察台数据管道。")
-    parser.add_argument("command", choices=("rebuild-index-signals", "upgrade-valuations", "data-project", "data-drain", "begin-batch", "retry-morning-publication", "sync-security-metadata", "bootstrap", "sync-market", "sync-valuation", "sync-fundamentals", "rebuild-gem100", "rebuild-manual-index", "publish-dashboard", "review-publish", "dispatch-feishu"))
+    parser.add_argument("command", choices=("rebuild-index-signals", "upgrade-valuations", "data-project", "data-drain", "begin-batch", "retry-morning-publication", "sync-security-metadata", "bootstrap", "onboard-stock", "sync-market", "sync-valuation", "sync-fundamentals", "rebuild-gem100", "rebuild-manual-index", "publish-dashboard", "review-publish", "dispatch-feishu"))
     parser.add_argument("--data-job")
     parser.add_argument("--review-job")
     parser.add_argument("--review-attempt", type=int)
     parser.add_argument("--phase", choices=("morning", "evening", "manual"), default="manual")
-    parser.add_argument("--symbol", help="data-project指定单只股票；rebuild-manual-index指定手动PE指数。")
+    parser.add_argument("--symbol", help="onboard-stock/data-project 指定单只股票；rebuild-manual-index 指定手动PE指数。")
     parser.add_argument("--market", choices=("CN", "HK", "US"), help="sync-market 时仅同步指定市场。")
     parser.add_argument("--force", action="store_true", help="忽略当日水位并进行重叠补抓。")
     parser.add_argument("--trigger", default="schedule", choices=("schedule", "manual", "retry"), help="任务触发方式。")
@@ -31,6 +31,12 @@ def parse_args(argv=None):
         parser.error("rebuild-manual-index须指定受支持的手动PE指数")
     if args.command == "data-project" and not any(a['symbol'] == args.symbol and a['asset_type'] == '股票' for a in active_assets()):
         parser.error("data-project须指定单只有效股票--symbol")
+    if args.command == "onboard-stock":
+        if args.market not in (None, "CN") or not any(
+            a["symbol"] == args.symbol and a["asset_type"] == "股票" and a["market"] == "CN"
+            for a in active_assets()
+        ):
+            parser.error("onboard-stock 须指定资产清单内的一只境内股票 --symbol")
     return args
 
 
@@ -59,6 +65,24 @@ def run_market_sync(store: SupabaseStore, market: str | None, force: bool, trigg
         print(f"{item.asset}｜{item.status}｜接收 {item.rows_received} 行｜变化 {item.rows_changed} 行｜{item.message}")
     if any(item.status == "failed" for item in results):
         raise PartialSyncError("部分资产同步失败，请查看 ingestion_runs 与 ingestion_watermarks。")
+
+
+def run_stock_onboarding(store: SupabaseStore, symbol: str, *, force: bool) -> None:
+    """Populate one registered A-share and leave snapshot publication to a separate task."""
+    asset = asset_by_symbol(symbol)
+    sid = security_id(symbol, asset["market"])
+    store.seed_asset_master(
+        [row for row in security_rows() if row["security_id"] == sid],
+        [row for row in provider_symbol_rows() if row["security_id"] == sid],
+    )
+    fundamentals = FundamentalSynchronizer(store)
+    results = fundamentals.sync_listing_dates(symbol=symbol)
+    results.extend(MarketSynchronizer(store).sync_assets([asset], force=force, trigger_type="manual"))
+    results.extend(fundamentals.sync_assets([asset], force=True, trigger_type="manual"))
+    for item in results:
+        print(f"{item.dataset_key}｜{item.status}｜接收 {item.rows_received} 项｜变化 {item.rows_changed} 项｜{item.message}")
+    if any(item.status == "failed" for item in results):
+        raise PartialSyncError("新增股票的部分来源未完成，请核对该股票的任务回执。")
 
 
 def main(argv=None):
@@ -103,6 +127,8 @@ def main(argv=None):
                 DashboardPublisher(store).publish(batch_id=batches[0]["batch_id"])
         elif args.command == "bootstrap":
             run_bootstrap(store)
+        elif args.command == "onboard-stock":
+            run_stock_onboarding(store, args.symbol, force=args.force)
         elif args.command == "sync-market":
             run_market_sync(store, args.market, args.force, args.trigger)
         elif args.command == "sync-valuation":
