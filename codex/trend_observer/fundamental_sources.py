@@ -682,12 +682,15 @@ class FundamentalSynchronizer:
                                     rows_changed=result.rows_changed, first_affected_date=result.first_affected_date, message=result.message)
         return result
 
-    def sync_listing_dates(self, *, force: bool = False, loader=None) -> list[SyncResult]:
+    def sync_listing_dates(self, *, force: bool = False, loader=None, symbol: str | None = None) -> list[SyncResult]:
         """One-time metadata backfill; listing dates never come from price-history bounds."""
         exchange_source = loader is None
         loader = loader or _exchange_listing_loader()
         results = []
-        rows = self.store.select("securities", filters={"asset_type": "eq.股票", "market": "eq.CN", "is_active": "eq.true"})
+        filters = {"asset_type": "eq.股票", "market": "eq.CN", "is_active": "eq.true"}
+        if symbol:
+            filters["symbol"] = f"eq.{symbol}"
+        rows = self.store.select("securities", filters=filters)
         for row in rows:
             if row.get("listing_date") and not force:
                 continue

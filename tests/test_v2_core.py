@@ -20,22 +20,48 @@ from codex.trend_observer.supabase_store import payload_hash
 
 
 class V2CoreTest(unittest.TestCase):
-    def test_active_registry_is_thirteen_indices_and_fourteen_stocks(self):
+    def test_stock_onboarding_only_seeds_and_syncs_requested_symbol(self):
+        from unittest.mock import Mock
+        from codex.trend_observer.cli import parse_args, run_stock_onboarding
+
+        symbol = "sh601899"
+        self.assertEqual(parse_args(["onboard-stock", "--symbol", symbol]).symbol, symbol)
+        with self.assertRaises(SystemExit):
+            parse_args(["onboard-stock", "--symbol", "000300"])
+        store = Mock()
+        with patch("codex.trend_observer.cli.MarketSynchronizer") as market, patch(
+            "codex.trend_observer.cli.FundamentalSynchronizer"
+        ) as fundamentals:
+            market.return_value.sync_assets.return_value = []
+            fundamentals.return_value.sync_listing_dates.return_value = []
+            fundamentals.return_value.sync_assets.return_value = []
+            run_stock_onboarding(store, symbol, force=True)
+
+        securities, mappings = store.seed_asset_master.call_args.args
+        self.assertEqual([row["symbol"] for row in securities], [symbol])
+        self.assertEqual([row["provider_symbol"] for row in mappings], [symbol])
+        self.assertEqual([row["symbol"] for row in market.return_value.sync_assets.call_args.args[0]], [symbol])
+        self.assertEqual([row["symbol"] for row in fundamentals.return_value.sync_assets.call_args.args[0]], [symbol])
+        fundamentals.return_value.sync_listing_dates.assert_called_once_with(symbol=symbol)
+        store.publish_dashboard_version.assert_not_called()
+
+    def test_active_registry_is_thirteen_indices_and_fifteen_stocks(self):
         assets = active_assets()
         self.assertEqual(sum(asset["asset_type"] == "指数" for asset in assets), 13)
-        self.assertEqual(sum(asset["asset_type"] == "股票" for asset in assets), 14)
+        self.assertEqual(sum(asset["asset_type"] == "股票" for asset in assets), 15)
         added = {
             "sh601919": ("中远海控", "resource_cycle"),
             "sz000933": ("神火股份", "resource_cycle"),
             "sh600941": ("中国移动", "telecom"),
             "sh601318": ("中国平安", "insurance"),
             "sh601225": ("陕西煤业", "resource_cycle"),
+            "sh601899": ("紫金矿业", "resource_cycle"),
         }
         by_symbol = {asset["symbol"]: asset for asset in assets}
         for symbol, (name, template) in added.items():
             self.assertEqual((by_symbol[symbol]["name"], by_symbol[symbol]["industry_template"]), (name, template))
-        self.assertEqual(len(security_rows()), 27)
-        self.assertGreaterEqual(len(provider_symbol_rows()), 27)
+        self.assertEqual(len(security_rows()), 28)
+        self.assertGreaterEqual(len(provider_symbol_rows()), 28)
         currencies = {row["market"]: row["currency"] for row in security_rows()}
         self.assertEqual(currencies, {"CN": "CNY", "HK": "HKD", "US": "USD"})
 
