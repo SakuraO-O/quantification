@@ -142,6 +142,7 @@
     $('#prev-detail').textContent = '‹ 上一只'; $('#next-detail').textContent = '下一只 ›';
     $('#prev-detail').onclick = () => navigateDetail(-1); $('#next-detail').onclick = () => navigateDetail(1);
     const switcher=document.createElement('div'); switcher.className='stock-switch'; switcher.append($('#prev-detail'),$('#next-detail')); const actions = head.querySelector('.modal-actions'); actions.insertBefore(switcher, actions.querySelector('[data-local-compare]'));
+    window.StockObservation?.attachSupplement(actions,asset);
     actions.querySelectorAll('.stock-switch:empty').forEach(node => node.remove());
     head.querySelector('[data-close]')?.setAttribute('hidden','');
     const header = document.createElement('header'); header.id = 'stock-page-header';

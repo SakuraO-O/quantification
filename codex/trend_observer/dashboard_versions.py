@@ -9,6 +9,7 @@ import pandas as pd
 
 from .annual import build_annual
 from .config import ASSETS, MARKET_TIMEZONE, STYLE_COMPASS_PAIRS
+from .assets import observation_settings
 from .dividends import annual_dividend_summary, reviewed_annual_dividend_summary
 from .ingestion import CALCULATION_VERSION
 from .quarterly import build_quarterly
@@ -232,14 +233,20 @@ class DashboardPublisher:
             return self._publish(source_run_id)
 
     def _publish(self, source_run_id: str | None) -> dict:
-        assets = self._active_assets()
+        observations = observation_settings(self.store)
+        catalog = self._active_assets()
+        assets = [asset for asset in catalog if observations.get(asset["security_id"], {}).get("publish_ready", True)]
         records = []
         asset_issues = []
         valid_dates = []
         now = datetime.now(MARKET_TIMEZONE)
         expected_symbols = {asset["symbol"] for asset in ASSETS}
+        ready = {sid for sid, settings in observations.items() if settings["publish_ready"]}
+        expected_symbols.update(asset["symbol"] for asset in assets if asset["security_id"] in ready)
         actual_symbols = {asset["symbol"] for asset in assets}
-        catalog_valid = actual_symbols == expected_symbols and len(assets) == len(ASSETS)
+        catalog_valid = actual_symbols == expected_symbols and len(assets) == len(expected_symbols) and ready.issubset(
+            asset["security_id"] for asset in assets
+        )
         if not catalog_valid:
             asset_issues.append(
                 {

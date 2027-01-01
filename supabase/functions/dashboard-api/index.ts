@@ -5,7 +5,7 @@ import {traceFor} from '../_shared/performance.ts';
 // Deploy with: supabase functions deploy dashboard-api --no-verify-jwt
 // The function verifies Auth itself so browser clients never receive a service key.
 
-import { authorizedClients, corsHeaders } from "../_shared/supabase.ts";
+import { authorizedClients, canMaintainStockObservations, corsHeaders } from "../_shared/supabase.ts";
 import {safeSummary, applyReviewInvalidations} from "../_shared/review.ts";
 import {actualDate, publicationStatus} from "./publication.ts";
 
@@ -25,6 +25,7 @@ Deno.serve(async (request) => {
   if ("error" in authorized) return json(request, { error: authorized.error }, authorized.status);
   const { admin } = authorized;
   const permissions = new Set(["view_dashboard", "view_fundamentals", "edit_configuration"]);
+  if (canMaintainStockObservations(authorized.user)) permissions.add("maintain_stock_observations");
   const canViewFundamentals = true;
   const path = url.pathname.replace(/^.*dashboard-api/, "") || "/overview";
   const requestedVersion=url.searchParams.get('version');

@@ -111,6 +111,15 @@ window.TrendReportYears=(()=>{
   function message(text, error=false) {const el=root.querySelector('#dd-message');el.textContent=text;el.className=error?'fm-form-error':'fm-action-result';el.hidden=!text;}
   window.TrendDataNavigation = {
     show: showPage,
+    openStockCandidates: (tab, stock, years) => {
+      if (!['financial','dividend'].includes(tab)) return;
+      window.StockResearch?.showPage('data');
+      state.tab=tab;
+      state.views[tab]=tab==='financial'?'metric':'plans';
+      state.filters[tab]={stock,status:'candidate',year_from:years[0]||'',year_to:years[1]||''};
+      state.pages[tab+':'+selectedView()]=0;
+      return load();
+    },
     getReadSnapshot: () => state.lastPage ? structuredClone(state.lastPage) : null,
     getQueryState: () => ({tab:state.tab,view:selectedView(),filters:{...filter()},total:state.bundle?.total??null}),
     applyFilters: patch => {

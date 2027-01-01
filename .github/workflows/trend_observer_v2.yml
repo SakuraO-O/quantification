@@ -17,7 +17,7 @@ on:
         required: true
         default: "sync-market"
         type: choice
-        options: ["rebuild-index-signals", "upgrade-valuations", "sync-security-metadata", "bootstrap", "onboard-stock", "sync-market", "sync-valuation", "sync-fundamentals", "rebuild-gem100", "rebuild-manual-index", "publish-dashboard", "review-publish", "dispatch-feishu"]
+        options: ["rebuild-index-signals", "upgrade-valuations", "sync-security-metadata", "sync-stock-directory", "bootstrap", "onboard-stock", "sync-market", "sync-valuation", "sync-fundamentals", "rebuild-gem100", "rebuild-manual-index", "publish-dashboard", "review-publish", "dispatch-feishu"]
       review_job:
         description: "Quarterly publication request ID"
         required: false
@@ -117,6 +117,9 @@ jobs:
             run_task sync-valuation --market CN --force
             run_task publish-dashboard
           elif [ "$SCHEDULE" = "30 23 * * *" ]; then
+            if ! python -u -B -m codex.trend_observer.cli sync-stock-directory; then
+              echo "::warning::A-share directory refresh failed; existing directories remain available."
+            fi
             begin_batch morning
             run_task sync-market --market CN --trigger retry
             run_task sync-market --market HK

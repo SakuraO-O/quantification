@@ -1,6 +1,6 @@
 import {traceFor} from '../_shared/performance.ts';
 import {dataRevisions, dataDetail, dataOptions, dataPage, dataRecordDetail, dataBundle, sourceDetail, sourceAction, marketRecords, requestCalculation} from './data.ts';
-import { authorizedClients, corsHeaders } from '../_shared/supabase.ts';
+import { authorizedClients, canMaintainStockObservations, corsHeaders } from '../_shared/supabase.ts';
 import {financialRecords, financialFilters, financialDetail, FinancialQueryError} from './financial.ts';
 import { safeJob, safeSummary } from '../_shared/review.ts';
 
@@ -66,6 +66,8 @@ async function dispatchPublish(admin: ReturnType<typeof import('../_shared/supab
   return error;
 }
 
+import {changeStockTask, identifyStock, stockTaskList} from './observation.ts';
+
 Deno.serve(async request => {
   if (request.method === 'OPTIONS') return new Response('ok',{headers:corsHeaders(request)});
   if (!['GET','POST'].includes(request.method)) return json(request,{error:'method_not_allowed'},405);
@@ -73,8 +75,13 @@ Deno.serve(async request => {
   const auth = await authorizedClients(header,traceFor(request)); if ('error' in auth) return json(request,{error:auth.error},auth.status);
   const {admin,user} = auth; const url = new URL(request.url);
   const path = url.pathname.replace(/^.*quarterly-review/,'') || '/summary';
+  if (path.startsWith('/observation/') && !canMaintainStockObservations(user)) {
+    return json(request,{error:'stock_maintenance_required'},403);
+  }
   try {
     if (request.method === 'GET') {
+      if (path === '/observation/tasks') return json(request, await stockTaskList(admin));
+      if (path === '/observation/identify') return json(request, await identifyStock(admin, url.searchParams.get('code') || ''));
       if (path === '/data/revisions') return json(request,await dataRevisions(admin,url));
       if (path === '/data/detail') {const detail=await dataDetail(admin,url);return json(request,detail||{error:'financial_record_missing'},detail?200:404);}
       if (path === '/data/options') return json(request, await dataOptions(admin));
@@ -154,6 +161,9 @@ Deno.serve(async request => {
     if(raw.length>200000)return json(request,{error:'request_too_large'},413);
     let body;try{body=JSON.parse(raw);}catch(_){return json(request,{error:'invalid_json'},400);}
     if(!body||typeof body!=='object'||Array.isArray(body))return json(request,{error:'invalid_payload'},400);
+    if (['/observation/submit','/observation/retry'].includes(path)) {
+      return json(request, await changeStockTask(admin, path, body, user.id));
+    }
     if (path === '/evidence') {
       if (!uuid.test(body.security_id) || !/^\d{4}-\d{2}-\d{2}$/.test(body.report_period) || !/^\d{4}-\d{2}-\d{2}$/.test(body.announcement_date)
         || !['annual_report','quarterly_report','semi_annual_report','dividend_announcement'].includes(body.document_type)) return json(request,{error:'invalid_evidence_fields'},400);

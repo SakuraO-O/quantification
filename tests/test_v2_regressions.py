@@ -85,6 +85,24 @@ class V2RegressionTest(unittest.TestCase):
         self.assertFalse(store.saved_market)
         self.assertFalse(store.saved_signals)
 
+    def test_single_verified_listing_session_can_seed_a_scoped_stock(self):
+        asset = {"symbol":"sz301698","name":"测试股票","market":"CN","asset_type":"股票","provider":"tencent",
+                 "listing_date":"2026-12-31"}
+        frame = pd.DataFrame({"date":pd.to_datetime(["2026-12-31"]), "open":30., "high":35.,
+                              "low":30., "close":31.13, "volume":100., "pe":float("nan")})
+        frame.attrs.update(source_provider="tencent", adjustment_method="raw")
+        store = RepairStore(asset, frame)
+        now = datetime(2026,12,31,18,tzinfo=ZoneInfo("Asia/Shanghai"))
+        with patch.object(store,"history",return_value=[]), \
+             patch("codex.trend_observer.ingestion.make_session",return_value=nullcontext(object())), \
+             patch("codex.trend_observer.ingestion.fetch_history",return_value=frame), \
+             patch("codex.trend_observer.ingestion.fetch_unadjusted_stock_history",return_value=frame):
+            result=MarketSynchronizer(store).sync_asset(asset,now=now,history_years=5)
+        self.assertEqual(result.status,"succeeded",result.message)
+        self.assertEqual(store.saved_market[0]["close"],store.saved_market[0]["raw_close"])
+        self.assertEqual(store.saved_market[0]["adjustment_method"],"qfq")
+        self.assertIsNone(store.saved_signals[0]["ma20"])
+
     def test_force_stock_market_sync_backfills_raw_closes(self):
         asset = next(item for item in active_assets() if item["asset_type"] == "股票")
         dates = pd.bdate_range(end="2026-09-11", periods=280)

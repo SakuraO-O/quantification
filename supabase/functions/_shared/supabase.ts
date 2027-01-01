@@ -51,6 +51,13 @@ export async function authorizedClients(authHeader: string, trace?:QueryTrace, s
   }catch(_){return {error:'auth_unavailable' as const,status:503,...clients};}
 }
 
+export function canMaintainStockObservations(user: {app_metadata?: Record<string, unknown>}) {
+  // Older accounts inherit the dashboard's authenticated maintenance access.
+  // If permissions are explicitly assigned, honor the existing maintenance capability.
+  const permissions = user.app_metadata?.permissions;
+  return !Array.isArray(permissions) || permissions.includes("edit_configuration");
+}
+
 function normalizedOrigin(value: string): string | null {
   try {
     return new URL(value.trim()).origin;

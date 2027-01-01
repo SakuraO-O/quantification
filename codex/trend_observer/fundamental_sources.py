@@ -222,13 +222,14 @@ class FundamentalSynchronizer:
         )
         return rows[0]["source_document_id"]
 
-    def _write_finance(self, asset: dict, frame: Any, cashflow: Any = None, annual_statements: dict | None = None) -> tuple[int, int]:
+    def _write_finance(self, asset: dict, frame: Any, cashflow: Any = None, annual_statements: dict | None = None,
+                       *, scoped: bool = False) -> tuple[int, int]:
         """Persist a compact research window in batches, not one REST call per metric."""
 
         records = frame.to_dict("records")
         annual = [row for row in records if "年报" in str(row.get("REPORT_TYPE") or "")]
         interim = [row for row in records if "年报" not in str(row.get("REPORT_TYPE") or "")]
-        def latest_periods(rows: list[dict], count: int) -> list[dict]:
+        def latest_periods(rows: list[dict], count: int | None) -> list[dict]:
             ordered = sorted(rows, key=lambda row: (
                 _date(row.get("REPORT_DATE")) or date.min,
                 _date(row.get("UPDATE_DATE")) or _date(row.get("NOTICE_DATE")) or date.min,
@@ -242,9 +243,9 @@ class FundamentalSynchronizer:
                 if len(selected) == count:
                     break
             return selected
-        selected = latest_periods(annual, MAX_ANNUAL_REPORTS)
-        selected += latest_periods(interim, MAX_INTERIM_REPORTS)
-        selected = latest_periods(selected, MAX_ANNUAL_REPORTS + MAX_INTERIM_REPORTS)
+        selected = (latest_periods(records, None) if scoped else
+                    latest_periods(annual, MAX_ANNUAL_REPORTS) + latest_periods(interim, MAX_INTERIM_REPORTS))
+        selected = latest_periods(selected, None)
         sid = security_id(asset["symbol"], asset["market"])
         documents: list[dict] = []
         document_keys: list[tuple[str, str]] = []
@@ -275,7 +276,7 @@ class FundamentalSynchronizer:
                     "unit": unit, "period_type": "quarter_end" if metric_code in ("asset_liability_ratio", "interest_debt_ratio", "capital_ratio", "non_performing_loan_ratio", "provision_coverage") else period_type, "announcement_date": notice_date,
                     "document_key": (record_id, content_hash)})
         if cashflow is not None and "NETCASH_OPERATE" in cashflow.columns:
-            cash_rows = latest_periods(cashflow.to_dict("records"), 44)
+            cash_rows = latest_periods(cashflow.to_dict("records"), None if scoped else 44)
             for raw in cash_rows:
                 report_period = _date(raw.get("REPORT_DATE"))
                 value = _number(raw.get("NETCASH_OPERATE"))
@@ -306,7 +307,7 @@ class FundamentalSynchronizer:
                 continue
             annual_rows = [row for row in frame.to_dict("records")
                            if (period := _date(row.get("REPORT_DATE"))) and (period.month, period.day) == (12, 31)]
-            for raw in latest_periods(annual_rows, MAX_ANNUAL_REPORTS):
+            for raw in latest_periods(annual_rows, None if scoped else MAX_ANNUAL_REPORTS):
                 period = _date(raw["REPORT_DATE"])
                 notice = _date(raw.get("NOTICE_DATE"))
                 values = {metric: _number(raw.get(field)) for field, metric in statement_fields[table].items()}
@@ -605,23 +606,38 @@ class FundamentalSynchronizer:
                 on_error(key, error)
         return frames
 
-    def sync_category(self, asset: dict, category: str) -> dict:
+    def sync_category(self, asset: dict, category: str, *, scope: tuple[int | None, date] | None = None) -> dict:
         """Execute exactly the requested source category, retaining real source facts."""
         code = _stock_code(asset)
+        coverage = None
         with _source_timeout(SOURCE_TIMEOUT_SECONDS):
             if category == "financial":
                 finance = self.source.finance(f"{code}.{_market_suffix(asset)}")
                 cashflow = self.source.cashflow(f"{_market_suffix(asset)}{code}") if self.source.cashflow else None
-                received, changed = self._write_finance(asset, finance, cashflow, self._annual_statements(asset, cashflow))
+                statements = self._annual_statements(asset, cashflow)
+                if scope is not None:
+                    from .stock_ranges import finance_scope
+                    years, as_of = scope
+                    finance, cashflow, statements, coverage = finance_scope(finance, cashflow, statements, years,
+                                                                             as_of, asset.get("listing_date"))
+                    received, changed = self._write_finance(asset, finance, cashflow, statements, scoped=True)
+                else:
+                    received, changed = self._write_finance(asset, finance, cashflow, statements)
                 self._write_assessment(asset)
             elif category == "dividend":
-                received, changed = self._write_dividends(asset, self.source.dividends(code))
+                dividends = self.source.dividends(code)
+                if scope is not None:
+                    from .stock_ranges import dividend_scope
+                    dividends, coverage = dividend_scope(dividends, *scope)
+                received, changed = self._write_dividends(asset, dividends)
             else:
                 raise ValueError("未知来源类别")
-        return {"status": "succeeded" if changed else "skipped", "rows_received": received,
+        partial = coverage is not None and (not coverage["periods"] or bool(coverage.get("missing_annual_years")))
+        return {"status": "partial" if partial else "succeeded" if changed else "skipped", "rows_received": received,
                 "rows_changed": changed, "source_ids": getattr(self, "_last_source_ids", []),
                 "first_affected_date": min(self._changed_periods) if getattr(self, "_changed_periods", []) else None,
-                "message": "已保存来源变化" if changed else "来源内容无变化"}
+                "message": "来源覆盖不足" if partial else "已保存来源变化" if changed else "来源内容无变化",
+                **({"coverage": coverage} if coverage is not None else {})}
 
     def sync_asset(self, asset: dict, *, today: date | None = None, force: bool = False, run_id: str | None = None) -> SyncResult:
         today = today or datetime.now().date()
@@ -733,6 +749,8 @@ class FundamentalSynchronizer:
                     results.append(SyncResult(asset["symbol"], self.dataset_key(asset), "skipped", message="非披露窗口，按周抓取以控制免费额度"))
                     continue
                 for category in ("financial", "dividend"):
+                    if category not in asset.get("enabled", ("financial", "dividend")):
+                        continue
                     try:
                         result = scheduled_source(self.store, asset, category, trigger_type)
                     except Exception as exc:

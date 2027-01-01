@@ -35,6 +35,33 @@ def asset_by_symbol(symbol: str) -> dict:
     raise KeyError(f"未在启用资产清单中找到代码: {symbol}")
 
 
+def observation_settings(store) -> dict:
+    reader = getattr(type(store), "stock_observation_settings", None)
+    return reader(store) if callable(reader) else {}
+
+
+def configured_assets(store, *, include_initializing: bool = False) -> list[dict]:
+    """Resolve provider configuration for original and dynamically enrolled assets."""
+    original = active_assets()
+    observations = observation_settings(store)
+    if not observations:
+        return original
+    published = set() if include_initializing else {
+        row["security_id"] for row in store.select("stock_observation_tasks", select="security_id",
+            filters={"version_id": "not.is.null"}, order="task_id")
+    }
+    existing = {asset["symbol"] for asset in original}
+    for security in store.select("securities", filters={"is_active": "eq.true", "asset_type": "eq.股票"}):
+        settings = observations.get(security["security_id"])
+        if not settings:
+            continue
+        if security["symbol"] in existing:
+            next(asset for asset in original if asset["symbol"] == security["symbol"])["enabled"] = settings["enabled"]
+        elif include_initializing or (settings["publish_ready"] and security["security_id"] in published):
+            original.append(security | {"provider": "tencent", "enabled": settings["enabled"], "dynamic_observation": True})
+    return original
+
+
 def security_rows() -> list[dict]:
     """Rows suitable for the ``securities`` Supabase table."""
 

@@ -186,6 +186,9 @@ class SupabaseStore:
         self.upsert("securities", securities, "security_id")
         self.upsert("provider_symbol_map", mappings, "security_id,provider")
 
+    def stock_observation_settings(self) -> dict:
+        return {row["security_id"]: row for row in self.select("stock_observations", order="security_id")}
+
     def get_watermark(self, dataset_key: str) -> dict | None:
         rows = self.select("ingestion_watermarks", filters={"dataset_key": f"eq.{dataset_key}"}, limit=1)
         return rows[0] if rows else None
