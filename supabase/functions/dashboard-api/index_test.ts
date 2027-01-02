@@ -23,6 +23,8 @@ let authFailure=false;let authUnavailable=false;
 let compareAssets: Array<Record<string,unknown>> | null = null;
 let assetExtra: Record<string, unknown> = {};
 let historyOverride: Array<Record<string, unknown>> | null = null;
+let orderCall: Record<string, unknown> | null;
+let orderConflict: boolean;
 
 const rows = Array.from({length:1103}, (_, index) => ({trade_date:`day-${index}`, close:index}));
 function reset() {
@@ -36,6 +38,8 @@ function reset() {
   runtimeFailure = false;
   assetExtra = {};
   historyOverride = null;
+  orderCall = null;
+  orderConflict = false;
 }
 Deno.env.set("DASHBOARD_READ_MODE","v1");
 reset();
@@ -46,6 +50,10 @@ globalThis.fetch = ((input: RequestInfo | URL, init?:RequestInit) => {
   const json = (data: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(data), {status, headers:{"Content-Type":"application/json"}}));
   if(url.pathname==='/rest/v1/rpc/dashboard_read_packet'||url.pathname==='/rest/v1/rpc/dashboard_compare_packet'||url.pathname==='/rest/v1/rpc/dashboard_compare_view_packet')return json({version:{dashboard_version_id:'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',payload:{assets:compareAssets||[{symbol:'sh600938',market:'CN',asset_type:assetType,trade_date:marketDate,...assetExtra,quarterly:{years:[2026]}}]}},runtime:runtimeFailure?null:{state:'current'},review:{invalidations:[]},allocation:{rows:[]}});
   if (url.pathname === "/auth/v1/user") return authUnavailable?json({message:"service unavailable"},500):authFailure?json({message:"expired"},401):json({id:"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", app_metadata:{role:"viewer", permissions}});
+  if (url.pathname === "/rest/v1/rpc/personal_stock_order_get" || url.pathname === "/rest/v1/rpc/personal_stock_order_save") {
+    orderCall = JSON.parse(String(init?.body));
+    return orderConflict ? json({message:"stock_order_changed"},400) : json({symbols:["sh600938"],revision:2});
+  }
   if (url.pathname === "/rest/v1/rpc/review_overview") return json({invalidations:[]});
   if (url.pathname === "/rest/v1/rpc/dashboard_runtime_status") return runtimeFailure ? json({message:"status unavailable"},500) : json({state:"current",current_version_id:"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"});
   if (url.pathname === "/rest/v1/dashboard_publication_checks") return json([{dashboard_version_id:"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}]);
@@ -68,6 +76,26 @@ globalThis.fetch = ((input: RequestInfo | URL, init?:RequestInit) => {
 }) as typeof fetch;
 await import("./index.ts");
 Deno.serve = originalServe;
+
+Deno.test("stock order requests use only authenticated account identity",async()=>{
+  reset();
+  const url="https://edge-test.invalid/functions/v1/dashboard-api/stock-order";
+  const headers={Authorization:"Bearer test","Content-Type":"application/json"};
+  assertEquals((await handler(new Request(url))).status,401);
+  const read=await handler(new Request(url,{headers}));
+  assertEquals(await read.json(),{symbols:["sh600938"],revision:2});
+  assertEquals(read.headers.get("Cache-Control"),"no-store");
+  assertEquals(orderCall,{p_user:"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"});
+  orderCall=null;
+  const post=(body:unknown)=>handler(new Request(url,{method:"POST",headers,body:JSON.stringify(body)}));
+  assertEquals((await post({user_id:"other",symbols:["sh600938"],revision:2})).status,400);
+  assertEquals(orderCall,null);
+  assertEquals((await post({symbols:["sh600938"],revision:2})).status,200);
+  assertEquals(orderCall,{p_user:"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",p_symbols:["sh600938"],p_revision:2});
+  orderConflict=true;
+  assertEquals((await post({symbols:["sh600938"],revision:2})).status,409);
+  assertEquals((await handler(new Request(url.replace("stock-order","overview"),{method:"POST",headers}))).status,405);
+});
 
 function request(section: string) {
   return new Request(`https://edge-test.invalid/functions/v1/dashboard-api/asset/sh600938?section=${section}&range=5y`, {headers:{Authorization:"Bearer test"}});

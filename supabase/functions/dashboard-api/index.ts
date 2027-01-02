@@ -1,7 +1,7 @@
 import {classification} from './industries.js';
 import {compare} from './compare.js';
 import {traceFor} from '../_shared/performance.ts';
-// Read-only API for the Trend Observer dashboard.
+// Published dashboard data and personal stock order settings.
 // Deploy with: supabase functions deploy dashboard-api --no-verify-jwt
 // The function verifies Auth itself so browser clients never receive a service key.
 
@@ -16,18 +16,56 @@ function json(request: Request, body: unknown, status = 200) {
 
 Deno.serve(async (request) => {
   if (request.method === "OPTIONS") return new Response("ok", { headers: corsHeaders(request) });
-  if (request.method !== "GET") return json(request, { error: "method_not_allowed" }, 405);
-
   const url = new URL(request.url);
+  const path = url.pathname.replace(/^.*dashboard-api/, "") || "/overview";
+  const orderPath = path === "/stock-order";
+  if (request.method !== "GET" && !(orderPath && request.method === "POST")) {
+    return json(request, { error: "method_not_allowed" }, 405);
+  }
   const authHeader = request.headers.get("Authorization");
   if (!authHeader) return json(request, { error: "unauthorized" }, 401);
   const authorized = await authorizedClients(authHeader,traceFor(request),request.signal);
   if ("error" in authorized) return json(request, { error: authorized.error }, authorized.status);
   const { admin } = authorized;
-  const permissions = new Set(["view_dashboard", "view_fundamentals", "edit_configuration"]);
+  if (orderPath) {
+    const respond = (body:unknown,status=200) => {
+      const response=json(request,body,status);
+      response.headers.set("Cache-Control","no-store");
+      return response;
+    };
+    const identity={p_user:authorized.user.id};
+    if (request.method==="GET") {
+      const result=await admin.rpc("personal_stock_order_get",identity);
+      return result.error ? respond({error:"stock_order_read_failed"},503) : respond(result.data);
+    }
+    const invalid=()=>respond({error:"invalid_stock_order"},400);
+    if (Number(request.headers.get("Content-Length"))>16000) return invalid();
+    let payload;
+    try {
+      const body=await request.text();
+      if (body.length>16000) return invalid();
+      payload=JSON.parse(body);
+    } catch { return invalid(); }
+    if (!payload || typeof payload!=="object" || Array.isArray(payload) ||
+      Object.keys(payload).some(key=>!["symbols","revision"].includes(key)) ||
+      !Number.isInteger(payload.revision) || payload.revision<0 || payload.revision>=2147483647 ||
+      !Array.isArray(payload.symbols) || payload.symbols.length>1000 ||
+      payload.symbols.some((symbol:unknown)=>typeof symbol!=="string"||!/^(sh|sz|bj)[0-9]{6}$/.test(symbol)) ||
+      new Set(payload.symbols).size!==payload.symbols.length) return invalid();
+    const result=await admin.rpc("personal_stock_order_save",
+      {...identity,p_symbols:payload.symbols,p_revision:payload.revision});
+    if (result.error) {
+      if (["stock_order_changed","stock_order_assets_changed"].includes(result.error.message)) {
+        return respond({error:result.error.message},409);
+      }
+      if (result.error.message==="invalid_stock_order") return invalid();
+      return respond({error:"stock_order_save_failed"},503);
+    }
+    return respond(result.data);
+  }
+  const permissions = new Set(["view_dashboard", "view_fundamentals", "edit_configuration", "edit_stock_order"]);
   if (canMaintainStockObservations(authorized.user)) permissions.add("maintain_stock_observations");
   const canViewFundamentals = true;
-  const path = url.pathname.replace(/^.*dashboard-api/, "") || "/overview";
   const requestedVersion=url.searchParams.get('version');
   if(path==='/compare') {
     const symbols=(url.searchParams.get('symbols')||'').split(',');

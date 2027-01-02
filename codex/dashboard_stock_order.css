@@ -1,0 +1,57 @@
+.stock-order-dialog {
+  width: min(620px, calc(100vw - 28px));
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  overflow: hidden;
+}
+.stock-order-dialog[open] { display: flex; flex-direction: column; }
+.stock-order-dialog [hidden], .stock-order-toolbar[hidden], .stock-order-toolbar [hidden] { display: none; }
+.stock-order-head, .stock-order-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 20px;
+}
+.stock-order-head { border-bottom: 1px solid var(--line); }
+.stock-order-foot { border-top: 1px solid var(--line); flex-wrap: wrap; }
+.stock-order-head h2 { font-size: 18px; margin: 0; }
+.stock-order-head p, .stock-order-hint { font-size: 12px; color: var(--muted); margin: 4px 0 0; }
+.stock-order-body { min-height: 0; overflow: auto; padding: 12px 20px; }
+.stock-order-list { list-style: none; margin: 10px 0 0; padding: 0; border: 1px solid var(--line); border-radius: 7px; }
+.stock-order-item {
+  display: grid;
+  grid-template-columns: 22px 20px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  min-height: 50px;
+}
+.stock-order-item + .stock-order-item { border-top: 1px solid var(--line); }
+.stock-order-item.drop-before { box-shadow: inset 0 2px #225d9d; }
+.stock-order-item.drop-after { box-shadow: inset 0 -2px #225d9d; }
+.stock-order-grip { cursor: grab; text-align: center; color: #627887; font-size: 18px; }
+.stock-order-item small, .stock-order-position { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.stock-order-item b, .stock-order-item small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stock-order-item button { padding: 4px 8px; min-height: 34px; }
+.stock-order-controls, .stock-order-buttons, .stock-order-toolbar { display: flex; gap: 6px; align-items: center; }
+.stock-order-link {
+  background: none;
+  border: 0;
+  color: #225d9d;
+  cursor: pointer;
+  font: inherit;
+  padding: 6px 2px;
+}
+.stock-order-link:hover { text-decoration: underline; }
+.stock-order-link:disabled { opacity: .55; cursor: default; }
+.stock-order-foot .btn.primary { background: #225d9d; border-color: #225d9d; }
+.stock-order-toolbar { flex-wrap: wrap; }
+.stock-order-message { font-size: 12px; color: #087a55; }
+.stock-order-message:empty { display: none; }
+.stock-order-message.error, .stock-order-error { color: #b42332; }
+.stock-order-error { font-size: 13px; margin: 8px 0; }
+@media (max-width: 520px) {
+  .stock-order-head, .stock-order-body, .stock-order-foot { padding-inline: 12px; }
+  .stock-order-item { grid-template-columns: 16px 16px minmax(0, 1fr) auto; gap: 5px; padding-inline: 6px; }
+}

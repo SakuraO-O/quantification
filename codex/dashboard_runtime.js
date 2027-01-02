@@ -228,6 +228,7 @@
 
   function applyOverview(payload) {
     runtimeState.permissions = new Set(["view_dashboard", "view_fundamentals", "edit_configuration"]);
+    runtimeState.stockOrderEnabled = payload.permissions?.includes("edit_stock_order") === true;
     const assets = Array.isArray(payload.assets) ? payload.assets : [];
     const apiIndices = assets.filter(item => item.asset_type === "指数").map(item => mapAsset(item, "index"));
     const apiStocks = assets.filter(item => item.asset_type === "股票").map(item => mapAsset(item, "stock"));
@@ -973,7 +974,9 @@
     const url=new URL(runtimeState.apiBase+path);if(injected.queryRegion)url.searchParams.set('forceFunctionRegion',injected.queryRegion);
     const response = await fetch(url.toString(), {
       signal:options.signal,
-      headers: {Authorization: `Bearer ${token}`, apikey: key, Accept: "application/json"}
+      headers: {Authorization: `Bearer ${token}`, apikey: key, Accept: "application/json",
+        ...(options.body === undefined ? {} : {"Content-Type":"application/json"})},
+      ...(options.body === undefined ? {} : {method:"POST",body:JSON.stringify(options.body)})
     });
     const body = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`);
@@ -1565,9 +1568,12 @@
     await loadOverview();
   }
 
-  window.TrendDashboardRuntime = {positionChartTooltip, refresh:loadOverview, request:apiFetch, comparisonContext:()=>({version:runtimeState.version,stocks:stocks,source:runtimeState.source})};
+  window.TrendDashboardRuntime = {positionChartTooltip, refresh:loadOverview, request:apiFetch,
+    supportsStockOrder:()=>runtimeState.stockOrderEnabled===true,
+    comparisonContext:()=>({version:runtimeState.version,stocks:stocks,source:runtimeState.source})};
   window.addEventListener("trend-dashboard-authenticated", () => loadOverview());
   window.addEventListener("trend-dashboard-signed-out", () => {
+    runtimeState.stockOrderEnabled = false;
     runtimeState.source = "loading";
     pendingOverview("登录后加载最新数据…");
     setSourceStatus("loading", "已退出");

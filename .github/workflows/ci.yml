@@ -46,6 +46,7 @@ jobs:
           node --check codex/dashboard_data_query.js
           node --check codex/dashboard_stock_query.js
           node --check codex/dashboard_stock_observation.js
+          node --check codex/dashboard_stock_order.js
           node --check codex/dashboard_compare.js
           node --test tests/compare.test.mjs
 

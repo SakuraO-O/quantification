@@ -179,6 +179,7 @@ async function mockBackend(page, options = {}) {
     }
     if (url.pathname === '/auth/v1/logout') return json(route, {});
     if (url.pathname === '/functions/v1/dashboard-api/compare' && state.compareHandler) return state.compareHandler(route,url);
+    if (url.pathname === '/functions/v1/dashboard-api/stock-order' && state.stockOrderHandler) return state.stockOrderHandler(route,request);
     if (url.pathname === '/functions/v1/dashboard-api/overview') {
       if (state.overviewGate) await state.overviewGate;
       if (state.overviewNetworkError) return route.abort('failed');
@@ -235,7 +236,7 @@ async function mockBackend(page, options = {}) {
       return json(route, { allocation_type: payload.allocation_type, data_date: payload.data_date,
         version: state.writes.length, allocation: state.allocation });
     }
-    if (['/', '/dashboard_compare.js', '/dashboard_compare.css', '/dashboard_data_query.js', '/dashboard_data_query.css', '/dashboard_stock_query.js', '/dashboard_stock_query.css', '/dashboard_stock_observation.css', '/dashboard_stock_observation.js', '/dashboard_research.js', '/dashboard_research.css', '/dashboard_cache.js', '/dashboard_review.js', '/dashboard_review.css', '/dashboard_auth.js', '/dashboard_quarterly.js', '/dashboard_annual.js', '/dashboard_annual.css', '/dashboard_runtime.js'].includes(url.pathname)) return route.continue();
+    if (['/', '/dashboard_compare.js', '/dashboard_compare.css', '/dashboard_data_query.js', '/dashboard_data_query.css', '/dashboard_stock_query.js', '/dashboard_stock_query.css', '/dashboard_stock_observation.css', '/dashboard_stock_observation.js', '/dashboard_stock_order.js', '/dashboard_stock_order.css', '/dashboard_research.js', '/dashboard_research.css', '/dashboard_cache.js', '/dashboard_review.js', '/dashboard_review.css', '/dashboard_auth.js', '/dashboard_quarterly.js', '/dashboard_annual.js', '/dashboard_annual.css', '/dashboard_runtime.js'].includes(url.pathname)) return route.continue();
     state.unexpected.push(`${request.method()} ${url.pathname}`);
     return route.abort();
   });
@@ -1683,4 +1684,45 @@ test('a closed observation intake leaves the published list available', async ({
   await expect(page.locator('#stock-body')).toContainText('长江电力');
   await expect(page.getByRole('button',{name:'新增观察股票',exact:true})).toBeHidden();
   await expect(page.getByRole('button',{name:'数据任务',exact:true})).toBeHidden();
+});
+
+test('personal default order saves the full list and keeps temporary metric sorting separate',async({page})=>{
+  let preference={symbols:['sh600036','sh600900'],revision:1};
+  const catalog=[assets[0],{...assets[1],symbol:'sh600900',dividend_yield:4},
+    {...assets[1],symbol:'sh600036',name:'招商银行',dividend_yield:3},
+    {...assets[1],symbol:'sh601899',name:'紫金矿业',dividend_yield:1}];
+  const state=await mockBackend(page,{customAssets:catalog,permissions:['view_dashboard','edit_stock_order'],
+    stockOrderHandler:(route,request)=>{
+      if(request.method()==='POST'){
+        const draft=request.postDataJSON();
+        expect(draft.revision).toBe(preference.revision);
+        preference={symbols:draft.symbols,revision:draft.revision+1};
+      }
+      return json(route,preference);
+    }});
+  await login(page);
+  await page.locator('[data-research-nav]').click();
+  const rows=page.locator('#stock-body tr[data-index] .asset-cell b');
+  await expect(rows).toHaveText(['招商银行','长江电力','紫金矿业']);
+  await page.locator('#stock-search').fill('紫金矿业');
+  await page.getByRole('button',{name:'排序设置',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'调整默认顺序'});
+  await expect(dialog.locator('ol li')).toHaveCount(3);
+  await dialog.locator('[data-symbol="sh601899"] .stock-order-grip').dragTo(
+    dialog.locator('[data-symbol="sh600036"]'),{targetPosition:{x:110,y:8}});
+  await dialog.getByRole('button',{name:'保存排序'}).click();
+  await expect(dialog).toBeHidden();
+  expect(preference.symbols).toEqual(['sh601899','sh600036','sh600900']);
+  await expect(page.locator('#stock-search')).toHaveValue('紫金矿业');
+  await page.locator('#stock-search').fill('');
+  await expect(rows).toHaveCount(3);
+  const sort=page.locator('[data-stock-sort="yield"]');
+  await sort.click();
+  await expect(sort.locator('..')).toHaveAttribute('aria-sort','descending');
+  await expect(rows.first()).toHaveText('长江电力');
+  await page.getByRole('button',{name:'回到默认顺序'}).click();
+  await expect(rows.first()).toHaveText('紫金矿业');
+  await page.reload();
+  await expect(rows.first()).toHaveText('紫金矿业');
+  expect(state.unexpected).toEqual([]);
 });
