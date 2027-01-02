@@ -15,7 +15,7 @@ const secret = process.env.SUPABASE_SECRET_KEY;
 assert(secret, 'Missing production server key');
 assert.equal(config.supabaseUrl, process.env.SUPABASE_URL?.replace(/\/$/, ''));
 const revision = process.env.GITHUB_SHA || 'acceptance';
-for (const file of ['dashboard_example.html', 'dashboard_config.js', 'dashboard_auth.js', 'dashboard_quarterly.js', 'dashboard_runtime.js', 'dashboard_review.js', 'dashboard_cache.js', 'dashboard_review.css', 'dashboard_annual.js', 'dashboard_annual.css', 'dashboard_research.js', 'dashboard_research.css', 'dashboard_data_query.js', 'dashboard_data_query.css', 'dashboard_stock_query.js', 'dashboard_stock_query.css', 'dashboard_stock_observation.css', 'dashboard_stock_observation.js', 'dashboard_compare.js', 'dashboard_compare.css']) {
+for (const file of ['dashboard_example.html', 'dashboard_config.js', 'dashboard_auth.js', 'dashboard_quarterly.js', 'dashboard_runtime.js', 'dashboard_review.js', 'dashboard_cache.js', 'dashboard_review.css', 'dashboard_annual.js', 'dashboard_annual.css', 'dashboard_research.js', 'dashboard_research.css', 'dashboard_data_query.js', 'dashboard_data_query.css', 'dashboard_stock_query.js', 'dashboard_stock_query.css', 'dashboard_stock_observation.css', 'dashboard_stock_observation.js', 'dashboard_stock_order.js', 'dashboard_stock_order.css', 'dashboard_compare.js', 'dashboard_compare.css']) {
   const path = file === 'dashboard_example.html' ? 'index.html' : file;
   const response = await fetch(`${pageUrl}${path}?verify=${revision}`, {signal:AbortSignal.timeout(30000)});
   assert(response.ok, `Deployed asset unavailable: ${file}`);
@@ -124,7 +124,7 @@ try {
   let releaseHistory;
   const historyGate = new Promise(resolve => {releaseHistory=resolve;});
   const scope = process.env.ACCEPTANCE_SCOPE;
-  let holdHistory = !['quarter_layout','stock_usability','stock_observation'].includes(scope);
+  let holdHistory = !['quarter_layout','stock_usability','stock_observation','stock_order'].includes(scope);
   await page.route('**/*', async route => {
     const request = route.request();
     const url = new URL(request.url());
@@ -138,6 +138,40 @@ try {
     }
     return route.continue();
   });
+  if (scope === 'stock_order') {
+    const responsePromise=page.waitForResponse(response=>
+      response.request().method()==='GET' && new URL(response.url()).pathname.endsWith('/dashboard-api/stock-order'));
+    await page.goto(`${pageUrl}?verify=${revision}#research`, {waitUntil:'domcontentloaded'});
+    const response=await responsePromise;
+    assert.equal(response.status(),200);
+    assert.equal(response.headers()['cache-control'],'no-store');
+    const preference=await response.json();
+    assert(Array.isArray(preference.symbols) && Number.isInteger(preference.revision));
+    const settings=page.getByRole('button',{name:'排序设置',exact:true});
+    await expect(settings).toBeEnabled();
+    const symbols=()=>page.evaluate(()=>{
+      const stocks=window.TrendDashboardRuntime.comparisonContext().stocks;
+      return [...document.querySelectorAll('#stock-body tr[data-index]')].map(row=>stocks[Number(row.dataset.index)].code);
+    });
+    const catalogue=await page.evaluate(()=>window.TrendDashboardRuntime.comparisonContext().stocks.map(stock=>stock.code));
+    const expected=[...new Set([...preference.symbols.filter(symbol=>catalogue.includes(symbol)),...catalogue])];
+    assert(expected.length>1);
+    await expect.poll(symbols).toEqual(expected);
+    await settings.click();
+    const dialog=page.getByRole('dialog',{name:'调整默认顺序'});
+    const draft=dialog.locator('li[data-symbol]');
+    await expect(draft).toHaveCount(expected.length);
+    await expect(draft.first()).toHaveAttribute('data-symbol',expected[0]);
+    await draft.nth(1).getByRole('button',{name:/^上移/}).click();
+    await expect(draft.first()).toHaveAttribute('data-symbol',expected[1]);
+    await dialog.getByRole('button',{name:'取消',exact:true}).click();
+    await expect(dialog).toBeHidden();
+    await expect.poll(symbols).toEqual(expected);
+    assert.deepEqual(errors,[]);
+    console.log(JSON.stringify({stock_order_acceptance:'passed',published_stocks:expected.length,
+      version:await page.evaluate(()=>window.TrendDashboardRuntime.comparisonContext().version)}));
+    return;
+  }
   if (scope === 'stock_observation') {
     const overviewRead = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/dashboard-api/overview'));
     await page.goto(`${pageUrl}?verify=${revision}#research`, {waitUntil:'domcontentloaded'});

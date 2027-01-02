@@ -255,6 +255,7 @@
     function renderStock(){
       const q=document.querySelector('#stock-search').value.trim().toLowerCase(),adv=selectedFilters('#stock-advice'),an=document.querySelector('#stock-anomaly').checked;
       const rows=stocks.map((a,i)=>({...a,_i:i})).filter(a=>(!q||`${a.name}${a.code}`.toLowerCase().includes(q))&&(!adv.length||adv.includes(a.advice))&&(!an||a.advice==='暂停关注')&&(!document.querySelector('#stock-industry')?.value||a.industry===document.querySelector('#stock-industry').value)&&(!document.querySelector('#stock-state-filter')?.value||a.status===document.querySelector('#stock-state-filter').value));
+      window.StockOrder?.apply(rows);
       if(stockSort.key)rows.sort((a,b)=>{const av=a[stockSort.key],bv=b[stockSort.key];return av==null&&bv==null?0:av==null?1:bv==null?-1:(av-bv)*(stockSort.dir==='asc'?1:-1)});
       document.querySelectorAll('[data-stock-sort]').forEach(btn=>{const active=btn.dataset.stockSort===stockSort.key;btn.classList.toggle('active',active);const label=btn.textContent.replace(/[ ↕↑↓]+$/,'');btn.textContent=label;btn.parentElement.setAttribute('aria-sort',active?(stockSort.dir==='asc'?'ascending':'descending'):'none')});
       document.querySelector('#stock-body').innerHTML=rows.length?rows.map(a=>`<tr class="clickable-row" tabindex="0" data-type="stock" data-index="${a._i}"><td class="asset-cell"><b>${escapeHtml(a.name)}</b><small>${escapeHtml(a.code)}</small></td><td>${escapeHtml(a.date)}${a.dataStatus==='delayed'?'<small class="detail-issue">数据延迟</small>':''}</td><td class="num">${num(a.close)}</td><td class="num">${returnCell(a.day)}</td><td class="num">${stockValuationCell(a,"pe")}</td><td class="num">${stockValuationCell(a,"pb")}</td><td class="num" title="${escapeHtml(a.dividendYieldIssue||'')}">${a.yield==null?'—':Number(a.yield).toFixed(2)+'%'}${a.yield===0&&a.div===0?'<small class="detail-muted">已核实零分红</small>':''}</td><td class="num" title="${escapeHtml(a.dividendYieldIssue||a.dividendReferenceIssue||'')}">${dividendAmount(a.div)}<small class="detail-muted">${escapeHtml(a.dividendFiscalYear||'—')}年度</small></td><td>${stockState(a.advice,true)}</td>${[a.status,a.short,a.mid,a.long].map(value=>`<td>${stockState(value)}</td>`).join('')}${[a.ytd,a.w,a.m,a.y,a.y3].map(v=>`<td class="num">${returnCell(v)}</td>`).join('')}<td title="${escapeHtml(a.reportIssue||'')}">${escapeHtml(reportPeriodLabel(a.period))}${a.reportIssue?'<small class="detail-issue">来源待更新</small>':''}</td></tr>`).join(''):'<tr><td colspan="19" class="stock-empty">暂无符合条件的股票。 <button type="button" class="dq-link" data-sq-empty-clear>清除条件</button></td></tr>';
@@ -345,5 +346,7 @@
 <script src="./dashboard_compare.js"></script>
 <link rel="stylesheet" href="./dashboard_stock_observation.css">
 <script src="./dashboard_stock_observation.js"></script>
+<link rel="stylesheet" href="./dashboard_stock_order.css">
+<script src="./dashboard_stock_order.js"></script>
 </body>
 </html>
