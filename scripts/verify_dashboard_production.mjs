@@ -124,7 +124,7 @@ try {
   let releaseHistory;
   const historyGate = new Promise(resolve => {releaseHistory=resolve;});
   const scope = process.env.ACCEPTANCE_SCOPE;
-  let holdHistory = !['quarter_layout','stock_usability','stock_observation'].includes(scope);
+  let holdHistory = !['quarter_layout','stock_usability','stock_observation','stock_order'].includes(scope);
   await page.route('**/*', async route => {
     const request = route.request();
     const url = new URL(request.url());
@@ -138,6 +138,40 @@ try {
     }
     return route.continue();
   });
+  if (scope === 'stock_order') {
+    const responsePromise=page.waitForResponse(response=>
+      response.request().method()==='GET' && new URL(response.url()).pathname.endsWith('/dashboard-api/stock-order'));
+    await page.goto(`${pageUrl}?verify=${revision}#research`, {waitUntil:'domcontentloaded'});
+    const response=await responsePromise;
+    assert.equal(response.status(),200);
+    assert.equal(response.headers()['cache-control'],'no-store');
+    const preference=await response.json();
+    assert(Array.isArray(preference.symbols) && Number.isInteger(preference.revision));
+    const settings=page.getByRole('button',{name:'排序设置',exact:true});
+    await expect(settings).toBeEnabled();
+    const symbols=()=>page.evaluate(()=>{
+      const stocks=window.TrendDashboardRuntime.comparisonContext().stocks;
+      return [...document.querySelectorAll('#stock-body tr[data-index]')].map(row=>stocks[Number(row.dataset.index)].code);
+    });
+    const catalogue=await page.evaluate(()=>window.TrendDashboardRuntime.comparisonContext().stocks.map(stock=>stock.code));
+    const expected=[...new Set([...preference.symbols.filter(symbol=>catalogue.includes(symbol)),...catalogue])];
+    assert(expected.length>1);
+    await expect.poll(symbols).toEqual(expected);
+    await settings.click();
+    const dialog=page.getByRole('dialog',{name:'调整默认顺序'});
+    const draft=dialog.locator('li[data-symbol]');
+    await expect(draft).toHaveCount(expected.length);
+    await expect(draft.first()).toHaveAttribute('data-symbol',expected[0]);
+    await draft.nth(1).getByRole('button',{name:/^上移/}).click();
+    await expect(draft.first()).toHaveAttribute('data-symbol',expected[1]);
+    await dialog.getByRole('button',{name:'取消',exact:true}).click();
+    await expect(dialog).toBeHidden();
+    await expect.poll(symbols).toEqual(expected);
+    assert.deepEqual(errors,[]);
+    console.log(JSON.stringify({stock_order_acceptance:'passed',published_stocks:expected.length,
+      version:await page.evaluate(()=>window.TrendDashboardRuntime.comparisonContext().version)}));
+    return;
+  }
   if (scope === 'stock_observation') {
     const overviewRead = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/dashboard-api/overview'));
     await page.goto(`${pageUrl}?verify=${revision}#research`, {waitUntil:'domcontentloaded'});
